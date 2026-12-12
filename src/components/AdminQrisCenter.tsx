@@ -16,6 +16,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  Bell,
   Check,
   CheckCircle2,
   Cloud,
@@ -23,12 +24,14 @@ import {
   Download,
   ExternalLink,
   KeyRound,
+  Lock,
   LogIn,
   LogOut,
   MessageCircle,
   Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Send,
   ShieldCheck,
   Trash2,
@@ -181,6 +184,15 @@ export function AdminQrisCenter() {
   const [settings, setSettings] = useState<QrisSettingsData>(DEFAULT_QRIS_SETTINGS);
   const [codes, setCodes] = useState<TopupCodeRecord[]>([]);
   const [reports, setReports] = useState<TopupReportRecord[]>([]);
+  const [unlockedUsers, setUnlockedUsers] = useState<
+    Array<{
+      uid: string;
+      email: string;
+      displayName: string;
+      activatedCode: string;
+      activatedAtMs: number;
+    }>
+  >([]);
 
   // Generator & quick approve inputs
   const [genCount, setGenCount] = useState<number>(5);
@@ -436,10 +448,33 @@ export function AdminQrisCenter() {
       },
     );
 
+    const unsubUnlocks = onSnapshot(
+      collection(db, 'user_unlocks'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => {
+            const raw = d.data();
+            return {
+              uid: String(raw.uid || d.id),
+              email: String(raw.email || ''),
+              displayName: String(raw.displayName || 'Pemain'),
+              activatedCode: String(raw.activatedCode || '').trim().toUpperCase(),
+              activatedAtMs: tsToMs(raw.activatedAt),
+            };
+          })
+          .sort((a, b) => b.activatedAtMs - a.activatedAtMs);
+        setUnlockedUsers(list);
+      },
+      (err) => {
+        console.warn('Firestore user_unlocks listener:', OperationType.LIST, err.message);
+      },
+    );
+
     return () => {
       unsubSettings();
       unsubCodes();
       unsubReports();
+      unsubUnlocks();
     };
   }, [fbUser, fbAdminReady]);
 
@@ -1153,6 +1188,160 @@ export function AdminQrisCenter() {
     }
   };
 
+  const handleRevokeUserActivation = async (target: {
+    uid?: string;
+    email?: string;
+    displayName?: string;
+    activatedCode?: string;
+    reportId?: string;
+    waNumbers?: string[];
+  }) => {
+    const cleanUid = String(target.uid || '').trim();
+    const cleanEmail = String(target.email || '').trim().toLowerCase();
+    const cleanCode = String(target.activatedCode || '').trim().toUpperCase();
+    const cleanReportId = String(target.reportId || '').trim();
+    const displayLabel = target.displayName || cleanEmail || cleanUid || cleanCode;
+
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const matchedReportIds = new Set<string>();
+      const matchedCodes = new Set<string>();
+      const waSet = new Set<string>(
+        (target.waNumbers || []).map((w) => w.trim()).filter((w) => w.replace(/\D/g, '').length >= 6),
+      );
+      if (cleanReportId) matchedReportIds.add(cleanReportId);
+      if (cleanCode) matchedCodes.add(cleanCode);
+
+      for (const r of reports) {
+        const isMatch =
+          (cleanReportId && r.id === cleanReportId) ||
+          (cleanUid && r.uid === cleanUid) ||
+          (cleanEmail && (r.senderEmail || '').trim().toLowerCase() === cleanEmail) ||
+          (cleanCode && (r.assignedCode || '').trim().toUpperCase() === cleanCode);
+        if (isMatch) {
+          matchedReportIds.add(r.id);
+          if (r.assignedCode) matchedCodes.add(r.assignedCode.trim().toUpperCase());
+          if (r.waNumber && r.waNumber.replace(/\D/g, '').length >= 6) waSet.add(r.waNumber.trim());
+        }
+      }
+
+      for (const c of codes) {
+        const isMatch =
+          matchedCodes.has(c.code.trim().toUpperCase()) ||
+          (cleanUid && c.redeemedByUid === cleanUid) ||
+          (cleanEmail && (c.redeemedByEmail || '').trim().toLowerCase() === cleanEmail) ||
+          (c.reportId && matchedReportIds.has(c.reportId));
+        if (isMatch) {
+          matchedCodes.add(c.code.trim().toUpperCase());
+          if (c.reportId) matchedReportIds.add(c.reportId);
+          if (c.assignedToWa && c.assignedToWa.replace(/\D/g, '').length >= 6) {
+            waSet.add(c.assignedToWa.trim());
+          }
+        }
+      }
+
+      let revokedFs = false;
+      if (fbUser && fbAdminReady) {
+        if (cleanUid) {
+          await deleteDoc(doc(db, 'user_unlocks', cleanUid)).catch(() => {});
+        }
+        for (const rId of matchedReportIds) {
+          deletedReportIdsRef.current.add(rId);
+          await deleteDoc(doc(db, 'topup_reports', rId)).catch(() => {});
+        }
+        for (const codeStr of matchedCodes) {
+          await updateDoc(doc(db, 'topup_codes', codeStr), {
+            status: 'unused',
+            assignedToName: '',
+            assignedToWa: '',
+            reportId: '',
+            redeemedByUid: '',
+            redeemedByEmail: '',
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+        for (const waRaw of waSet) {
+          const waKey = await computeWaDispatchKey(waRaw);
+          if (waKey) {
+            await deleteDoc(doc(db, 'wa_dispatches', waKey)).catch(() => {});
+          }
+        }
+        revokedFs = true;
+      }
+
+      let revokedPg = false;
+      try {
+        const res = await apiFetch<{
+          ok: boolean;
+          codes?: TopupCodeRecord[];
+          reports?: TopupReportRecord[];
+        }>('/api/admin/qris/revoke-user', {
+          method: 'POST',
+          body: JSON.stringify({
+            uid: cleanUid,
+            email: cleanEmail,
+            code: cleanCode,
+            reportId: cleanReportId,
+          }),
+        });
+        if (Array.isArray(res.codes)) setCodes(res.codes);
+        if (Array.isArray(res.reports)) {
+          setReports(
+            mergeReportsLists([], res.reports, res.codes || codesRef.current, deletedReportIdsRef.current),
+          );
+        }
+        revokedPg = true;
+      } catch {
+        // Optional PG sync
+      }
+
+      if (!revokedFs && !revokedPg) {
+        throw new Error(
+          'Hubungkan Google Admin di kanan atas terlebih dahulu agar pembatalan aktivasi akun di Firebase berhasil.',
+        );
+      }
+
+      const nowMs = Date.now();
+      setReports((prev) => prev.filter((r) => !matchedReportIds.has(r.id)));
+      setCodes((prev) =>
+        prev.map((c) =>
+          matchedCodes.has(c.code.trim().toUpperCase())
+            ? {
+                ...c,
+                status: 'unused',
+                assignedToName: '',
+                assignedToWa: '',
+                reportId: '',
+                redeemedByUid: '',
+                redeemedByEmail: '',
+                updatedAtMs: nowMs,
+              }
+            : c,
+        ),
+      );
+      if (cleanUid || cleanEmail || cleanCode) {
+        setUnlockedUsers((prev) =>
+          prev.filter((u) => {
+            if (cleanUid && u.uid === cleanUid) return false;
+            if (cleanEmail && u.email.trim().toLowerCase() === cleanEmail) return false;
+            if (cleanCode && u.activatedCode === cleanCode) return false;
+            return true;
+          }),
+        );
+      }
+
+      setStatusMsg(
+        `Aktivasi akun ${displayLabel} berhasil dibatalkan! Akun tersebut kini kembali terkunci dan harus meminta verifikasi ulang ke Admin.`,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membatalkan aktivasi akun.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDeleteReport = async (reportId: string) => {
     setErrorMsg(null);
     try {
@@ -1225,10 +1414,214 @@ export function AdminQrisCenter() {
     [reports],
   );
 
+  const activatedAccountsList = useMemo(() => {
+    const items = new Map<
+      string,
+      {
+        key: string;
+        uid: string;
+        email: string;
+        displayName: string;
+        activatedCode: string;
+        activatedAtMs: number;
+      }
+    >();
+    for (const u of unlockedUsers) {
+      const k = u.uid || u.email.toLowerCase() || u.activatedCode;
+      if (!k) continue;
+      items.set(k, { key: k, ...u });
+    }
+    for (const c of activeCodes) {
+      const uid = c.redeemedByUid || '';
+      const email = (c.redeemedByEmail || '').trim().toLowerCase();
+      const exists = Array.from(items.values()).some(
+        (it) =>
+          (uid && it.uid === uid) ||
+          (email && it.email.trim().toLowerCase() === email) ||
+          (c.code && it.activatedCode === c.code),
+      );
+      if (!exists) {
+        const k = uid || email || c.code;
+        items.set(k, {
+          key: k,
+          uid,
+          email: c.redeemedByEmail || '',
+          displayName: c.assignedToName || c.label || c.redeemedByEmail || 'Pemain',
+          activatedCode: c.code,
+          activatedAtMs: c.updatedAtMs || Date.now(),
+        });
+      }
+    }
+    return Array.from(items.values()).sort((a, b) => b.activatedAtMs - a.activatedAtMs);
+  }, [activeCodes, unlockedUsers]);
+
   const visibleReports = reportTab === 'pending' ? processTabReports : completedTabReports;
 
   return (
     <div className="space-y-6">
+      {/* Live Verification Request Notification Banner for Admin Opa */}
+      {pendingReports.length > 0 && (
+        <section className="rounded-2xl border-2 border-rose-400 bg-gradient-to-r from-amber-50 via-rose-50 to-amber-50 p-5 shadow-md space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white animate-pulse">
+                <Bell className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-xs font-extrabold uppercase tracking-wide text-rose-700">
+                  PEMBERITAHUAN VERIFIKASI MASUK ({pendingReports.length} PELANGGAN)
+                </div>
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  Pelanggan Meminta Verifikasi! Klik Verifikasi agar Kode Otomatis Terkirim ke Akunnya
+                </h3>
+              </div>
+            </div>
+            {!fbAdminReady && (
+              <button
+                type="button"
+                onClick={handleGoogleAdminConnect}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-blue-800 cursor-pointer"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                <span>Hubungkan Google Admin</span>
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {pendingReports.map((rep) => (
+              <div
+                key={rep.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-white px-4 py-3 shadow-xs"
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-extrabold text-slate-900">{rep.senderName}</span>
+                    <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900 uppercase">
+                      Menunggu Verifikasi Admin
+                    </span>
+                    <span className="font-mono-tabular text-xs font-extrabold text-emerald-700">
+                      {formatRupiah(rep.uniqueNominal || rep.baseNominal)}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    Akun: <strong>{rep.senderEmail || '-'}</strong> · WA:{' '}
+                    <span className="font-mono-tabular font-semibold">{rep.waNumber}</span> ·{' '}
+                    {rep.studentSlot} · {formatReportTimestamp(rep.createdAtMs)}
+                  </div>
+                  {rep.note && <div className="text-[11px] text-slate-500">Catatan: {rep.note}</div>}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleApproveReportAndWa(rep, undefined, false)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-extrabold text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer shadow-sm"
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>Verifikasi &amp; Kirim Kode Otomatis ke Akun</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleApproveReportAndWa(rep, undefined, true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    <span>Verifikasi + WA</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteReport(rep.id)}
+                    className="rounded-xl border border-red-200 bg-white p-2 text-red-600 hover:bg-red-50 cursor-pointer"
+                    title="Hapus permintaan"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Activated Accounts & 1-Click Revoke Card */}
+      {(activatedAccountsList.length > 0 || !fbAdminReady) && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 text-rose-600" />
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Akun Pengguna Sudah Teraktivasi ({activatedAccountsList.length})
+              </h3>
+            </div>
+            <span className="text-[11px] text-slate-500">
+              Batalkan aktivasi akun bila ingin menguji ulang alur verifikasi dari awal.
+            </span>
+          </div>
+
+          {!fbAdminReady && activatedAccountsList.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+              <span>
+                Klik <strong>Hubungkan Google Admin</strong> (opa.alam03@gmail.com) untuk melihat &amp; membatalkan aktivasi akun pengguna (seperti Tappi Tandi) di Firebase.
+              </span>
+              <button
+                type="button"
+                onClick={handleGoogleAdminConnect}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                <span>Hubungkan Google Admin</span>
+              </button>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+              {activatedAccountsList.map((acc) => (
+                <div
+                  key={acc.key}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-extrabold text-slate-900">{acc.displayName}</span>
+                      {acc.email && (
+                        <span className="text-slate-500 font-medium">({acc.email})</span>
+                      )}
+                      {acc.activatedCode && (
+                        <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono-tabular text-[11px] font-extrabold text-emerald-800">
+                          {acc.activatedCode}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Diaktifkan: {formatReportTimestamp(acc.activatedAtMs)}
+                      {acc.uid ? ` · UID: ${acc.uid.slice(0, 10)}...` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void handleRevokeUserActivation({
+                        uid: acc.uid,
+                        email: acc.email,
+                        displayName: acc.displayName,
+                        activatedCode: acc.activatedCode,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-extrabold text-rose-700 hover:bg-rose-100 disabled:opacity-60 cursor-pointer shrink-0"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Batalkan Aktivasi</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Top Status & KPI Header (Screenshot 1) */}
       <section className="rounded-2xl border-2 border-amber-300 bg-white p-5 sm:p-6 shadow-sm space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -2107,9 +2500,29 @@ export function AdminQrisCenter() {
                             </div>
                           </div>
                         ) : rep.status === 'active' ? (
-                          <span className="text-[11px] font-bold text-emerald-700">
-                            Teraktivasi ✓
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-bold text-emerald-700">
+                              Teraktivasi ✓
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleRevokeUserActivation({
+                                  uid: rep.uid,
+                                  email: rep.senderEmail,
+                                  displayName: rep.senderName,
+                                  activatedCode: rep.assignedCode,
+                                  reportId: rep.id,
+                                  waNumbers: [rep.waNumber],
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-extrabold text-rose-700 hover:bg-rose-100 disabled:opacity-60 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              <span>Batalkan</span>
+                            </button>
+                          </div>
                         ) : (
                           <div className="flex items-center gap-2">
                             <span className="text-[11px] font-semibold text-slate-500">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
 import {
   Award,
   Bell,
@@ -224,6 +224,13 @@ export function GamePlayView({
   const [showQrisModal, setShowQrisModal] = useState(false);
   const [incomingAdminCode, setIncomingAdminCode] = useState<string | null>(null);
   const lastToastedCodeRef = useRef<string>('');
+  const [adminPendingVerifications, setAdminPendingVerifications] = useState<
+    Array<{ id: string; senderName: string; uniqueNominal: number }>
+  >([]);
+  const prevAdminPendingRef = useRef<number>(0);
+  const hadFsUnlockRef = useRef<boolean>(false);
+  const userRef = useRef<UserProfile>(user);
+  userRef.current = user;
   const [qrisTargetLabel, setQrisTargetLabel] = useState<string | undefined>(undefined);
   const [pendingShortcutSlug, setPendingShortcutSlug] = useState<string | null>(null);
   const [shortcutPrompt, setShortcutPrompt] = useState<{
@@ -313,54 +320,79 @@ export function GamePlayView({
     }
   }, [user.id, islandSlug]);
 
-  // Ensure Firestore user_unlocks state syncs automatically on refresh/re-login
+  // Real-time sync for Firestore user_unlocks (unlocks OR revokes immediately across devices)
   useEffect(() => {
-    if (user.premiumUnlocked) return;
     let active = true;
-    const checkUnlock = async (uid: string) => {
-      try {
-        const snap = await getDoc(doc(db, 'user_unlocks', uid));
-        if (!active || !snap.exists()) return;
-        const data = snap.data();
-        if (data?.premiumLevelUnlocked === true) {
-          const activatedCode = String(data.activatedCode || '').trim().toUpperCase();
-          onUserUpdated({
-            ...user,
-            premiumUnlocked: true,
-            unlockedAccessories: Array.from(
-              new Set([
-                ...(user.unlockedAccessories || ['none', 'backpack', 'glasses']),
-                'premium:level_4_10',
-              ]),
-            ),
-          });
-          if (activatedCode) {
-            void apiFetch('/api/qris/sync-unlock', {
-              method: 'POST',
-              body: JSON.stringify({ code: activatedCode }),
-            }).catch(() => {});
+    let unsubUnlock = () => {};
+
+    const watchUnlock = (uid: string | null) => {
+      unsubUnlock();
+      if (!uid) return;
+      unsubUnlock = onSnapshot(
+        doc(db, 'user_unlocks', uid),
+        (snap) => {
+          if (!active) return;
+          const curUser = userRef.current;
+          if (snap.exists() && snap.data()?.premiumLevelUnlocked === true) {
+            hadFsUnlockRef.current = true;
+            const data = snap.data();
+            const activatedCode = String(data?.activatedCode || '').trim().toUpperCase();
+            if (!curUser.premiumUnlocked) {
+              onUserUpdated({
+                ...curUser,
+                premiumUnlocked: true,
+                unlockedAccessories: Array.from(
+                  new Set([
+                    ...(curUser.unlockedAccessories || ['none', 'backpack', 'glasses']),
+                    'premium:level_4_10',
+                  ]),
+                ),
+              });
+              if (activatedCode) {
+                void apiFetch('/api/qris/sync-unlock', {
+                  method: 'POST',
+                  body: JSON.stringify({ code: activatedCode }),
+                }).catch(() => {});
+              }
+            }
+          } else if (curUser.premiumUnlocked && (hadFsUnlockRef.current || curUser.id === 0)) {
+            hadFsUnlockRef.current = false;
+            lastToastedCodeRef.current = '';
+            setIncomingAdminCode(null);
+            onUserUpdated({
+              ...curUser,
+              premiumUnlocked: false,
+              unlockedAccessories: (curUser.unlockedAccessories || []).filter(
+                (acc) => acc !== 'premium:level_4_10',
+              ),
+            });
+            setToast(
+              'Aktivasi akses penuh akun Anda telah dibatalkan oleh Admin. Silakan ajukan verifikasi ulang di menu Top-Up.',
+            );
           }
-        }
-      } catch {
-        // Optional Firestore unlock check
-      }
+        },
+        () => {},
+      );
     };
+
     if (auth.currentUser) {
-      void checkUnlock(auth.currentUser.uid);
+      watchUnlock(auth.currentUser.uid);
     }
-    const unsub = onAuthStateChanged(auth, (fbU) => {
-      if (fbU) void checkUnlock(fbU.uid);
+    const unsubAuth = onAuthStateChanged(auth, (fbU) => {
+      watchUnlock(fbU?.uid || null);
     });
     return () => {
       active = false;
-      unsub();
+      unsubAuth();
+      unsubUnlock();
     };
-  }, [user, onUserUpdated]);
+  }, [onUserUpdated]);
 
   // Real-time listener for incoming Admin-approved Top-Up codes so players see them even outside the modal
   useEffect(() => {
     if (user.premiumUnlocked) {
       setIncomingAdminCode(null);
+      lastToastedCodeRef.current = '';
       return;
     }
     let unsubUid = () => {};
@@ -368,7 +400,19 @@ export function GamePlayView({
     let unsubWa = () => {};
     let activeListener = true;
     const handleSnap = (docs: Array<{ data: () => Record<string, unknown> }>) => {
-      const readyDoc = docs.find((d) => {
+      const sorted = [...docs].sort((a, b) => {
+        const aRaw = a.data().createdAt;
+        const bRaw = b.data().createdAt;
+        const aMs = aRaw instanceof Timestamp ? aRaw.toMillis() : Number(aRaw || 0);
+        const bMs = bRaw instanceof Timestamp ? bRaw.toMillis() : Number(bRaw || 0);
+        return bMs - aMs;
+      });
+      if (sorted[0]?.data().status === 'pending') {
+        setIncomingAdminCode(null);
+        lastToastedCodeRef.current = '';
+        return;
+      }
+      const readyDoc = sorted.find((d) => {
         const raw = d.data();
         return raw.status === 'ready_to_send' && typeof raw.assignedCode === 'string' && raw.assignedCode.trim().length >= 8;
       });
@@ -377,8 +421,13 @@ export function GamePlayView({
         setIncomingAdminCode(code);
         if (lastToastedCodeRef.current !== code) {
           lastToastedCodeRef.current = code;
-          setToast(`Kode aktivasi (${code}) dari Admin sudah masuk! Klik "Kode Masuk! Aktifkan" di menu atas.`);
+          setToast(
+            `Verifikasi Admin berhasil! Kode (${code}) sudah masuk otomatis — klik "Kode Masuk! Aktifkan" di atas.`,
+          );
         }
+      } else if (sorted.length === 0) {
+        setIncomingAdminCode(null);
+        lastToastedCodeRef.current = '';
       }
     };
 
@@ -415,7 +464,9 @@ export function GamePlayView({
                 setIncomingAdminCode(code);
                 if (lastToastedCodeRef.current !== code) {
                   lastToastedCodeRef.current = code;
-                  setToast(`Kode aktivasi (${code}) dari Admin sudah masuk! Klik "Kode Masuk! Aktifkan" di menu atas.`);
+                  setToast(
+                    `Verifikasi Admin berhasil! Kode (${code}) sudah masuk otomatis — klik "Kode Masuk! Aktifkan" di atas.`,
+                  );
                 }
               }
             },
@@ -447,6 +498,56 @@ export function GamePlayView({
       unsubWa();
     };
   }, [user.id, user.premiumUnlocked, user.uid]);
+
+  // Real-time verification request notifications for Admin Opa while exploring the 3D world
+  useEffect(() => {
+    if (user.role !== 'admin') {
+      setAdminPendingVerifications([]);
+      return;
+    }
+    let unsubPending = () => {};
+    const attachAdminPending = (hasFb: boolean) => {
+      unsubPending();
+      if (!hasFb) {
+        setAdminPendingVerifications([]);
+        return;
+      }
+      unsubPending = onSnapshot(
+        query(collection(db, 'topup_reports'), where('status', '==', 'pending')),
+        (snap) => {
+          const list = snap.docs.map((d) => {
+            const raw = d.data();
+            return {
+              id: d.id,
+              senderName: String(raw.senderName || 'Pelanggan'),
+              uniqueNominal: Number(raw.uniqueNominal || raw.baseNominal || 30000),
+            };
+          });
+          setAdminPendingVerifications(list);
+          if (list.length > prevAdminPendingRef.current) {
+            playGentleAlarmChime();
+            const names = list.slice(0, 2).map((p) => p.senderName).join(', ');
+            setToast(
+              `Pemberitahuan Admin: ${names} meminta verifikasi pembayaran! Klik tombol "Verifikasi (${list.length})" di kanan atas.`,
+            );
+          }
+          prevAdminPendingRef.current = list.length;
+        },
+        () => {},
+      );
+    };
+
+    if (auth.currentUser) {
+      attachAdminPending(true);
+    }
+    const unsubAuth = onAuthStateChanged(auth, (fbU) => {
+      attachAdminPending(Boolean(fbU));
+    });
+    return () => {
+      unsubAuth();
+      unsubPending();
+    };
+  }, [user.role]);
 
   const markStationCompleted = useCallback(
     (stationKind: string, playChime = true) => {
@@ -1272,8 +1373,34 @@ export function GamePlayView({
           </div>
         </div>
 
-        {/* Right Compact Island Badge + Sound + ⋮ Menu ▾ Toggle */}
+        {/* Right Compact Island Badge + Live Verification/Code Alerts + Sound + ⋮ Menu ▾ Toggle */}
         <div className="pointer-events-auto flex items-center gap-1.5">
+          {user.role === 'admin' && adminPendingVerifications.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenAdminDashboard()}
+              title={`Ada ${adminPendingVerifications.length} pelanggan meminta verifikasi`}
+              className="flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-600 px-2.5 sm:px-3 py-1.5 text-xs font-extrabold text-white shadow-lg hover:bg-rose-500 animate-pulse cursor-pointer"
+            >
+              <Bell className="h-3.5 w-3.5 shrink-0" />
+              <span>Verifikasi ({adminPendingVerifications.length})</span>
+            </button>
+          )}
+          {!user.premiumUnlocked && incomingAdminCode && (
+            <button
+              type="button"
+              onClick={() => {
+                setPendingShortcutSlug(null);
+                setQrisTargetLabel('Aktivasi Koneksi Game Menyeluruh (Lv. 1–10)');
+                setShowQrisModal(true);
+              }}
+              title="Kode aktivasi dari Admin sudah masuk otomatis!"
+              className="flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-600 px-2.5 sm:px-3 py-1.5 text-xs font-extrabold text-white shadow-lg hover:bg-emerald-500 animate-pulse cursor-pointer"
+            >
+              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+              <span>Kode Masuk! Aktifkan</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActivePanel('islands')}
@@ -1690,10 +1817,19 @@ export function GamePlayView({
                     setHudMenuOpen(false);
                     onOpenAdminDashboard();
                   }}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-400 px-2.5 py-1.5 text-xs font-bold text-slate-950 shadow hover:bg-amber-500 cursor-pointer"
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold shadow cursor-pointer ${
+                    adminPendingVerifications.length > 0
+                      ? 'bg-rose-600 text-white hover:bg-rose-500 animate-pulse'
+                      : 'bg-amber-400 text-slate-950 hover:bg-amber-500'
+                  }`}
                 >
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                  <span>Admin</span>
+                  <span>
+                    Admin
+                    {adminPendingVerifications.length > 0
+                      ? ` (${adminPendingVerifications.length})`
+                      : ''}
+                  </span>
                 </button>
               )}
               <button

@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   ArrowLeft,
+  Bell,
   Coins,
   Globe,
   KeyRound,
@@ -10,7 +13,9 @@ import {
   Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { auth, db } from '../lib/firebase';
 import type { ClassInfo, IslandInfo, SchoolInfo, UserProfile } from '../types/game';
+import { playGentleAlarmChime } from '../utils/habitAlarms';
 import { AdminQrisCenter } from './AdminQrisCenter';
 
 interface AdminDashboardProps {
@@ -79,9 +84,13 @@ export function AdminDashboard({ user, onBackToGame }: AdminDashboardProps) {
   } | null>(null);
   const [config, setConfig] = useState<Record<string, unknown>>({});
 
-  // Top Up logs state
+  // Top Up logs & live Firebase verification requests state
   const [topupRequests, setTopupRequests] = useState<TopupRequestItem[]>([]);
   const [topupLogs, setTopupLogs] = useState<TopupLogItem[]>([]);
+  const [fsPendingVerifications, setFsPendingVerifications] = useState<
+    Array<{ id: string; senderName: string; senderEmail: string; uniqueNominal: number }>
+  >([]);
+  const prevPendingVerifCountRef = useRef(0);
 
   // Password Reset state
   const [resetRequests, setResetRequests] = useState<PasswordResetRequestItem[]>([]);
@@ -144,6 +153,47 @@ export function AdminDashboard({ user, onBackToGame }: AdminDashboardProps) {
   useEffect(() => {
     loadAdmin();
   }, [loadAdmin]);
+
+  useEffect(() => {
+    let unsubPending = () => {};
+    const attach = (hasUser: boolean) => {
+      unsubPending();
+      if (!hasUser) {
+        setFsPendingVerifications([]);
+        return;
+      }
+      unsubPending = onSnapshot(
+        query(collection(db, 'topup_reports'), where('status', '==', 'pending')),
+        (snap) => {
+          const list = snap.docs.map((d) => {
+            const raw = d.data();
+            return {
+              id: d.id,
+              senderName: String(raw.senderName || 'Pemain'),
+              senderEmail: String(raw.senderEmail || ''),
+              uniqueNominal: Number(raw.uniqueNominal || raw.baseNominal || 30000),
+            };
+          });
+          setFsPendingVerifications(list);
+          if (list.length > prevPendingVerifCountRef.current) {
+            playGentleAlarmChime();
+          }
+          prevPendingVerifCountRef.current = list.length;
+        },
+        () => {},
+      );
+    };
+    if (auth.currentUser) {
+      attach(true);
+    }
+    const unsubAuth = onAuthStateChanged(auth, (u) => {
+      attach(Boolean(u));
+    });
+    return () => {
+      unsubAuth();
+      unsubPending();
+    };
+  }, []);
 
 
 
@@ -307,7 +357,8 @@ export function AdminDashboard({ user, onBackToGame }: AdminDashboardProps) {
     }
   };
 
-  const pendingTopupCount = topupRequests.filter((r) => r.status === 'pending').length;
+  const pendingTopupCount =
+    topupRequests.filter((r) => r.status === 'pending').length + fsPendingVerifications.length;
   const pendingResetCount = resetRequests.filter((r) => r.status === 'pending').length;
 
   return (
@@ -330,7 +381,11 @@ export function AdminDashboard({ user, onBackToGame }: AdminDashboardProps) {
                 type="button"
                 onClick={() => setTab('topup')}
                 className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold cursor-pointer ${
-                  tab === 'topup' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'
+                  tab === 'topup'
+                    ? 'bg-white text-blue-700 shadow-sm'
+                    : fsPendingVerifications.length > 0
+                      ? 'bg-rose-100 text-rose-800 animate-pulse'
+                      : 'text-slate-600'
                 }`}
               >
                 <Coins className="h-3.5 w-3.5 text-amber-600" />
@@ -409,6 +464,29 @@ export function AdminDashboard({ user, onBackToGame }: AdminDashboardProps) {
                 {stats.multiplayer.totalOnline}
               </div>
             </div>
+          </div>
+        )}
+
+        {fsPendingVerifications.length > 0 && tab !== 'topup' && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-rose-400 bg-rose-50 px-5 py-3.5 text-xs text-rose-950 shadow-sm">
+            <div className="flex items-center gap-2.5">
+              <Bell className="h-5 w-5 text-rose-600 animate-pulse shrink-0" />
+              <div>
+                <span className="font-extrabold">
+                  Pemberitahuan Admin Opa: {fsPendingVerifications.length} pelanggan butuh verifikasi!
+                </span>{' '}
+                <span className="text-rose-800">
+                  ({fsPendingVerifications.map((p) => p.senderName).join(', ')})
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab('topup')}
+              className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-700 cursor-pointer"
+            >
+              Verifikasi Sekarang
+            </button>
           </div>
         )}
 

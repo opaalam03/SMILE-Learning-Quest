@@ -863,4 +863,86 @@ export function registerQrisRoutes(app: Express) {
       res.status(500).json({ error: 'Gagal menghapus laporan transfer.' });
     }
   });
+
+  // Admin: Revoke/cancel a user's activation so they must request verification again
+  app.post('/api/admin/qris/revoke-user', requireSqlDb, requireAuth, requireRole('admin'), async (req, res) => {
+    try {
+      const targetUid = String(req.body?.uid || '').trim();
+      const targetEmail = String(req.body?.email || '').trim().toLowerCase();
+      const targetCode = String(req.body?.code || '').trim().toUpperCase();
+      const targetReportId = String(req.body?.reportId || '').trim();
+
+      if (!targetUid && !targetEmail && !targetCode && !targetReportId) {
+        return res.status(400).json({ error: 'Target akun atau kode yang akan dibatalkan diperlukan.' });
+      }
+
+      // 1. Remove 'premium:level_4_10' from matching PG users
+      const allUsers = await db.select().from(users);
+      for (const u of allUsers) {
+        const emailMatches = targetEmail && (u.email || '').trim().toLowerCase() === targetEmail;
+        const uidMatches = targetUid && u.uid === targetUid;
+        if (uidMatches || emailMatches) {
+          const nextAcc = (u.unlockedAccessories || []).filter((acc) => acc !== 'premium:level_4_10');
+          await db
+            .update(users)
+            .set({ unlockedAccessories: nextAcc, lastActiveAt: new Date() })
+            .where(eq(users.id, u.id));
+        }
+      }
+
+      // 2. Collect linked report/code identifiers & remove matching reports
+      const existingReports = await getStoredReports();
+      const matchedReportIds = new Set<string>();
+      const matchedCodes = new Set<string>();
+      if (targetReportId) matchedReportIds.add(targetReportId);
+      if (targetCode) matchedCodes.add(targetCode);
+
+      const nextReports = existingReports.filter((r) => {
+        const match =
+          (targetReportId && r.id === targetReportId) ||
+          (targetUid && (r.uid === targetUid || r.altUid === targetUid)) ||
+          (targetEmail && (r.senderEmail || '').trim().toLowerCase() === targetEmail) ||
+          (targetCode && (r.assignedCode || '').trim().toUpperCase() === targetCode);
+        if (match) {
+          matchedReportIds.add(r.id);
+          if (r.assignedCode) matchedCodes.add(r.assignedCode.trim().toUpperCase());
+        }
+        return !match;
+      });
+      await saveStoredReports(nextReports);
+
+      // 3. Reset matching codes back to unused stock
+      const nowMs = Date.now();
+      const existingCodes = await getStoredCodes();
+      const nextCodes = existingCodes.map((c) => {
+        const match =
+          matchedCodes.has(c.code.trim().toUpperCase()) ||
+          (targetUid && c.redeemedByUid === targetUid) ||
+          (targetEmail && (c.redeemedByEmail || '').trim().toLowerCase() === targetEmail) ||
+          (c.reportId && matchedReportIds.has(c.reportId));
+        if (!match) return c;
+        return {
+          ...c,
+          status: 'unused' as const,
+          assignedToName: '',
+          assignedToWa: '',
+          reportId: '',
+          redeemedByUid: '',
+          redeemedByEmail: '',
+          updatedAtMs: nowMs,
+        };
+      });
+      await saveStoredCodes(nextCodes);
+
+      res.json({
+        ok: true,
+        codes: nextCodes,
+        reports: nextReports,
+        message: 'Aktivasi akun berhasil dibatalkan.',
+      });
+    } catch (err) {
+      console.error('POST /api/admin/qris/revoke-user error:', err);
+      res.status(500).json({ error: 'Gagal membatalkan aktivasi akun pengguna.' });
+    }
+  });
 }

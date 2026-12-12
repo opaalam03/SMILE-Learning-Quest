@@ -295,13 +295,18 @@ export function QrisUnlockModal({
     return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
   }, [backendReports, fsEmailReports, fsUidReports, waDispatchReport]);
 
-  const readyReport = useMemo(
-    () =>
+  const readyReport = useMemo(() => {
+    const newestPending = myReports.find((r) => r.status === 'pending');
+    const minCreatedMs = newestPending ? newestPending.createdAtMs : 0;
+    return (
       myReports.find(
-        (r) => r.status === 'ready_to_send' && isValidSlqCodeFormat((r.assignedCode || '').trim().toUpperCase()),
-      ) || null,
-    [myReports],
-  );
+        (r) =>
+          r.status === 'ready_to_send' &&
+          r.createdAtMs >= minCreatedMs &&
+          isValidSlqCodeFormat((r.assignedCode || '').trim().toUpperCase()),
+      ) || null
+    );
+  }, [myReports]);
 
   const incomingReadyCode = useMemo(() => {
     if (readyReport?.assignedCode) {
@@ -319,7 +324,7 @@ export function QrisUnlockModal({
       lastAutoFilledCodeRef.current = incomingReadyCode;
       setActivationCode(incomingReadyCode);
       setStatusMsg(
-        `Kode aktivasi ${incomingReadyCode} dari Admin sudah otomatis muncul di kotak kode di bawah! Klik "Aktifkan Pintas Level 2–10 Sekarang" untuk membuka semua level.`,
+        `Pembayaran sudah diverifikasi Admin Opa! Kode aktivasi (${incomingReadyCode}) otomatis masuk di kotak bawah — klik "Aktifkan & Koneksi Game Menyeluruh" sekarang.`,
       );
     }
   }, [incomingReadyCode, user.premiumUnlocked]);
@@ -678,7 +683,7 @@ export function QrisUnlockModal({
     if (savedToFirestore || savedToBackend) {
       setReportSubmitted(true);
       setStatusMsg(
-        `${backendMessage || 'Konfirmasi transfer SUDAH MASUK ke akun Admin secara Real-Time!'} Silakan kirim screenshot bukti transfer sebesar ${formatRupiah(uniqNom)} ke WhatsApp Admin di bawah ini agar Admin segera membalas kode SML-XXX-XXX-XXX.`,
+        `${backendMessage || 'Permintaan verifikasi SUDAH MASUK ke Admin Opa secara Real-Time!'} Setelah Admin Opa mengklik Verifikasi, kode akses otomatis masuk ke akun Anda untuk langsung dihubungkan.`,
       );
       return true;
     }
@@ -952,7 +957,7 @@ export function QrisUnlockModal({
                   >
                     <div className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-extrabold text-white">
                       <Send className="h-3.5 w-3.5" />
-                      <span>2. Konfirmasi Transfer &amp; Kirim WA Admin</span>
+                      <span>2. Minta Verifikasi ke Admin Opa</span>
                     </div>
 
                     {(!fbUser || !fbUser.emailVerified) && (
@@ -1052,8 +1057,8 @@ export function QrisUnlockModal({
                       <ShieldCheck className="h-4 w-4" />
                       <span>
                         {busy
-                          ? 'Mengirim Laporan...'
-                          : 'Saya Sudah Melakukan Transfer (Lapor Admin)'}
+                          ? 'Mengirim Permintaan Verifikasi...'
+                          : 'Minta Verifikasi Pembayaran ke Admin'}
                       </span>
                     </button>
 
@@ -1091,7 +1096,7 @@ export function QrisUnlockModal({
                               </span>
                               {rep.status === 'ready_to_send' && rep.assignedCode ? (
                                 <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800 uppercase">
-                                  Disetujui Admin
+                                  Terverifikasi Admin · Kode Masuk
                                 </span>
                               ) : rep.status === 'active' ? (
                                 <span className="rounded bg-blue-100 px-2 py-0.5 text-[10px] font-extrabold text-blue-800 uppercase">
@@ -1099,7 +1104,7 @@ export function QrisUnlockModal({
                                 </span>
                               ) : (
                                 <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900 uppercase">
-                                  Terkirim ke Admin (Menunggu Kode)
+                                  Menunggu Verifikasi Admin Opa
                                 </span>
                               )}
                             </div>
@@ -1117,7 +1122,7 @@ export function QrisUnlockModal({
                                   }}
                                   className="rounded-lg bg-amber-400 px-2.5 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-amber-300 cursor-pointer"
                                 >
-                                  Aktifkan Kode Ini Sekarang
+                                  Klik Koneksi Game Penuh
                                 </button>
                               </div>
                             )}
@@ -1161,7 +1166,7 @@ export function QrisUnlockModal({
                   <div className="flex items-center gap-2 rounded-xl border border-emerald-300 bg-white px-3.5 py-2 text-xs font-extrabold text-emerald-800">
                     <Sparkles className="h-4 w-4 text-emerald-600 shrink-0" />
                     <span>
-                      Kode dari Admin ({incomingReadyCode}) sudah masuk otomatis ke kotak di bawah! Tinggal klik tombol aktifkan sekarang.
+                      Pembayaran diverifikasi Admin Opa! Kode ({incomingReadyCode}) otomatis terkirim ke akun Anda — klik tombol di kanan untuk koneksi game secara menyeluruh.
                     </span>
                   </div>
                 )}
@@ -1188,7 +1193,7 @@ export function QrisUnlockModal({
                     }`}
                   >
                     <Sparkles className="h-4 w-4" />
-                    <span>Aktifkan Pintas Level 2–10 Sekarang</span>
+                    <span>Aktifkan &amp; Koneksi Game Menyeluruh (Lv.1–10)</span>
                   </button>
                 </div>
               </form>
