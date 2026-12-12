@@ -1,0 +1,277 @@
+{
+  "entities": {
+    "QrisSettings": {
+      "title": "QrisSettings",
+      "description": "Pengaturan QRIS DANA, rekening penerima, nominal paket akses permanen Level 4-10, dan nomor WhatsApp Master Admin.",
+      "type": "object",
+      "properties": {
+        "danaAccountName": {
+          "type": "string",
+          "description": "Nama akun DANA penerima."
+        },
+        "danaNumber": {
+          "type": "string",
+          "description": "Nomor DANA / Merchant penerima."
+        },
+        "nominalText": {
+          "type": "string",
+          "description": "Keterangan paket akses permanen Level 4-10."
+        },
+        "nominalAmount": {
+          "type": "integer",
+          "description": "Nominal dasar paket dalam Rupiah."
+        },
+        "masterWaNumber": {
+          "type": "string",
+          "description": "Nomor WhatsApp Master Admin untuk konfirmasi pembeli."
+        },
+        "qrisImageDataUrl": {
+          "type": "string",
+          "description": "Gambar QRIS/DANA terkompresi dalam format data URL."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan terakhir."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID admin yang memperbarui."
+        }
+      },
+      "required": [
+        "danaAccountName",
+        "danaNumber",
+        "nominalText",
+        "nominalAmount",
+        "masterWaNumber",
+        "qrisImageDataUrl",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "TopupCode": {
+      "title": "TopupCode",
+      "description": "Kode aktivasi permanen sekali pakai format SML-XXXX-XXXX-XXXX untuk membuka Level 4-10.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Kode unik SML-XXXX-XXXX-XXXX."
+        },
+        "nominal": {
+          "type": "integer",
+          "description": "Nominal paket dalam Rupiah."
+        },
+        "label": {
+          "type": "string",
+          "description": "Label atau nama pembeli."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unused", "assigned", "active"],
+          "description": "Status pemakaian kode."
+        },
+        "assignedToName": {
+          "type": "string",
+          "description": "Nama pembeli yang menerima kode."
+        },
+        "assignedToWa": {
+          "type": "string",
+          "description": "Nomor WA pembeli."
+        },
+        "reportId": {
+          "type": "string",
+          "description": "ID laporan transfer terkait."
+        },
+        "redeemedByUid": {
+          "type": "string",
+          "description": "UID pemain yang mengaktifkan kode."
+        },
+        "redeemedByEmail": {
+          "type": "string",
+          "description": "Email pemain yang mengaktifkan kode."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "nominal",
+        "label",
+        "status",
+        "assignedToName",
+        "assignedToWa",
+        "reportId",
+        "redeemedByUid",
+        "redeemedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TopupReport": {
+      "title": "TopupReport",
+      "description": "Laporan konfirmasi transfer QRIS/DANA real-time dari pemain untuk diverifikasi Admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID pemain pengirim laporan."
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Nama pengirim."
+        },
+        "senderEmail": {
+          "type": "string",
+          "description": "Email akun Google pengirim."
+        },
+        "studentSlot": {
+          "type": "string",
+          "description": "Keterangan kelas/murid."
+        },
+        "waNumber": {
+          "type": "string",
+          "description": "Nomor WA pengirim."
+        },
+        "baseNominal": {
+          "type": "integer",
+          "description": "Nominal dasar paket."
+        },
+        "uniqueNominal": {
+          "type": "integer",
+          "description": "Nominal unik + 3 digit akhir nomor WA."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "ready_to_send", "active", "rejected"],
+          "description": "Status verifikasi laporan."
+        },
+        "assignedCode": {
+          "type": "string",
+          "description": "Kode aktivasi SML-XXXX-XXXX-XXXX yang diberikan Admin."
+        },
+        "waSent": {
+          "type": "boolean",
+          "description": "Penanda apakah pesan WA sudah dikirim ke pembeli."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "senderName",
+        "senderEmail",
+        "studentSlot",
+        "waNumber",
+        "baseNominal",
+        "uniqueNominal",
+        "status",
+        "assignedCode",
+        "waSent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserUnlock": {
+      "title": "UserUnlock",
+      "description": "Status pembukaan akses permanen Level 4-10 milik pemain.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "premiumLevelUnlocked": {
+          "type": "boolean"
+        },
+        "activatedCode": {
+          "type": "string"
+        },
+        "activatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "premiumLevelUnlocked",
+        "activatedCode",
+        "activatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Daftar UID Administrator tambahan yang berwenang mengelola QRIS & Top-Up.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "auth": {
+    "providers": ["google.com"]
+  },
+  "firestore": {
+    "/qris_settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/QrisSettings"
+      },
+      "description": "Konfigurasi QRIS dan nomor WA Master Admin."
+    },
+    "/topup_codes/{codeId}": {
+      "schema": {
+        "$ref": "#/entities/TopupCode"
+      },
+      "description": "Inventori kode acak permanen SML-XXXX-XXXX-XXXX."
+    },
+    "/topup_reports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/TopupReport"
+      },
+      "description": "Antrean real-time laporan konfirmasi transfer pemain."
+    },
+    "/user_unlocks/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserUnlock"
+      },
+      "description": "Status permanen pembukaan akses Level 4-10 per pemain."
+    },
+    "/admins/{adminUid}": {
+      "schema": {
+        "$ref": "#/entities/AdminRecord"
+      },
+      "description": "Daftar UID Administrator tambahan."
+    }
+  }
+}

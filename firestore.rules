@@ -1,0 +1,226 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        request.auth.token.email == 'opa.alam03@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id != '.' &&
+        id != '..' &&
+        !id.matches('.*[/\\\\].*');
+    }
+
+    function isValidQrisSettings(data) {
+      return data.keys().hasAll([
+          'danaAccountName', 'danaNumber', 'nominalText', 'nominalAmount',
+          'masterWaNumber', 'qrisImageDataUrl', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'danaAccountName', 'danaNumber', 'nominalText', 'nominalAmount',
+          'masterWaNumber', 'qrisImageDataUrl', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.danaAccountName is string && data.danaAccountName.size() >= 1 && data.danaAccountName.size() <= 80 &&
+        data.danaNumber is string && data.danaNumber.size() >= 1 && data.danaNumber.size() <= 40 &&
+        data.nominalText is string && data.nominalText.size() >= 1 && data.nominalText.size() <= 120 &&
+        data.nominalAmount is int && data.nominalAmount >= 1000 && data.nominalAmount <= 10000000 &&
+        data.masterWaNumber is string && data.masterWaNumber.size() >= 1 && data.masterWaNumber.size() <= 40 &&
+        data.qrisImageDataUrl is string && data.qrisImageDataUrl.size() <= 350000 &&
+        data.updatedAt == request.time &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128;
+    }
+
+    function isValidTopupCode(data, codeId) {
+      return data.keys().hasAll([
+          'code', 'nominal', 'label', 'status', 'assignedToName', 'assignedToWa',
+          'reportId', 'redeemedByUid', 'redeemedByEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'nominal', 'label', 'status', 'assignedToName', 'assignedToWa',
+          'reportId', 'redeemedByUid', 'redeemedByEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        data.code is string && data.code == codeId && data.code.size() >= 8 && data.code.size() <= 32 &&
+        data.nominal is int && data.nominal >= 1000 && data.nominal <= 10000000 &&
+        data.label is string && data.label.size() <= 80 &&
+        data.status in ['unused', 'assigned', 'active'] &&
+        data.assignedToName is string && data.assignedToName.size() <= 60 &&
+        data.assignedToWa is string && data.assignedToWa.size() <= 30 &&
+        data.reportId is string && data.reportId.size() <= 64 &&
+        data.redeemedByUid is string && data.redeemedByUid.size() <= 128 &&
+        data.redeemedByEmail is string && data.redeemedByEmail.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCodeRedemption(codeId) {
+      return isVerifiedEmail() &&
+        resource.data.status in ['unused', 'assigned'] &&
+        request.resource.data.status == 'active' &&
+        request.resource.data.code == codeId &&
+        request.resource.data.redeemedByUid == request.auth.uid &&
+        request.resource.data.redeemedByEmail == request.auth.token.email &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'redeemedByUid', 'redeemedByEmail', 'updatedAt'
+        ]) &&
+        request.resource.data.updatedAt == request.time &&
+        isValidTopupCode(request.resource.data, codeId);
+    }
+
+    function isValidTopupReportCreate(data) {
+      return data.keys().hasAll([
+          'uid', 'senderName', 'senderEmail', 'studentSlot', 'waNumber',
+          'baseNominal', 'uniqueNominal', 'status', 'assignedCode',
+          'waSent', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'senderName', 'senderEmail', 'studentSlot', 'waNumber',
+          'note', 'baseNominal', 'uniqueNominal', 'status', 'assignedCode',
+          'waSent', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == request.auth.uid &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+        data.senderEmail is string && data.senderEmail.size() <= 128 &&
+        data.studentSlot is string && data.studentSlot.size() >= 1 && data.studentSlot.size() <= 40 &&
+        data.waNumber is string && data.waNumber.size() >= 6 && data.waNumber.size() <= 30 &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 160)) &&
+        data.baseNominal is int && data.baseNominal >= 1000 && data.baseNominal <= 10000000 &&
+        data.uniqueNominal is int && data.uniqueNominal >= 1000 && data.uniqueNominal <= 10001000 &&
+        data.status == 'pending' &&
+        data.assignedCode == '' &&
+        data.waSent == false &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidTopupReportAdminUpdate(data) {
+      return data.keys().hasAll([
+          'uid', 'senderName', 'senderEmail', 'studentSlot', 'waNumber',
+          'baseNominal', 'uniqueNominal', 'status', 'assignedCode',
+          'waSent', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'senderName', 'senderEmail', 'studentSlot', 'waNumber',
+          'note', 'baseNominal', 'uniqueNominal', 'status', 'assignedCode',
+          'waSent', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == resource.data.uid &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 160)) &&
+        data.status in ['pending', 'ready_to_send', 'active', 'rejected'] &&
+        data.assignedCode is string && data.assignedCode.size() <= 32 &&
+        data.waSent is bool &&
+        data.createdAt == resource.data.createdAt &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidUserUnlock(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'premiumLevelUnlocked', 'activatedCode', 'activatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'premiumLevelUnlocked', 'activatedCode', 'activatedAt'
+        ]) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+        data.premiumLevelUnlocked == true &&
+        data.activatedCode is string && data.activatedCode.size() >= 8 && data.activatedCode.size() <= 32 &&
+        data.activatedAt == request.time;
+    }
+
+    match /qris_settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(settingId) && isValidQrisSettings(request.resource.data);
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    match /topup_codes/{codeId} {
+      allow get: if isValidId(codeId) && (isAdmin() || isVerifiedEmail());
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(codeId) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        isValidTopupCode(request.resource.data, codeId);
+      allow update: if isValidId(codeId) && (
+        (isAdmin() &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.updatedAt == request.time &&
+          isValidTopupCode(request.resource.data, codeId)) ||
+        isValidCodeRedemption(codeId)
+      );
+      allow delete: if isAdmin() && isValidId(codeId);
+    }
+
+    match /topup_reports/{reportId} {
+      allow get: if isValidId(reportId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.uid == request.auth.uid) ||
+        (isVerifiedEmail() && resource.data.senderEmail == request.auth.token.email)
+      );
+      allow list: if isAdmin() ||
+        (isSignedIn() && resource.data.uid == request.auth.uid) ||
+        (isVerifiedEmail() && resource.data.senderEmail == request.auth.token.email);
+      allow create: if isVerifiedEmail() && isValidId(reportId) && isValidTopupReportCreate(request.resource.data);
+      allow update: if isAdmin() && isValidId(reportId) && isValidTopupReportAdminUpdate(request.resource.data);
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    match /user_unlocks/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(userId) && isValidUserUnlock(request.resource.data, userId) && (
+        isAdmin() ||
+        (isOwner(userId) &&
+          isVerifiedEmail() &&
+          getAfter(/databases/$(database)/documents/topup_codes/$(request.resource.data.activatedCode)).data.status == 'active' &&
+          getAfter(/databases/$(database)/documents/topup_codes/$(request.resource.data.activatedCode)).data.redeemedByUid == request.auth.uid)
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        isValidId(adminUid) &&
+        request.resource.data.keys().hasAll(['email', 'role', 'createdAt']) &&
+        request.resource.data.keys().hasOnly(['email', 'role', 'createdAt']) &&
+        request.resource.data.email is string &&
+        request.resource.data.role == 'admin' &&
+        request.resource.data.createdAt == request.time;
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    match /test/{docId} {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

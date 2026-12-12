@@ -1,0 +1,3097 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  Award,
+  Bell,
+  BookOpen,
+  Building2,
+  Calculator,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  CircleDot,
+  ClipboardCheck,
+  Clock,
+  Coins,
+  Compass,
+  Fish,
+  Flag,
+  Gamepad2,
+  GraduationCap,
+  Heart,
+  KeyRound,
+  LayoutDashboard,
+  Lock,
+  LogOut,
+  MapPin,
+  MoreVertical,
+  QrCode,
+  ShieldCheck,
+  ShoppingBag,
+  Smile,
+  Sparkles,
+  Store,
+  Timer,
+  Trash2,
+  Trees,
+  Trophy,
+  UserCog,
+  Users,
+  Volume2,
+  VolumeX,
+  Waves,
+  Wind,
+  X,
+} from 'lucide-react';
+import type {
+  InteractiveHotspot,
+  IslandRadarSnapshot,
+  VehicleType,
+} from '../babylon/islandScenes';
+import { apiFetch, getActiveToken } from '../lib/api';
+import { auth, db } from '../lib/firebase';
+import type {
+  HabitCompletionInfo,
+  IslandInfo,
+  LeaderboardEntry,
+  PartyState,
+  QuestInfo,
+  QuestProgressInfo,
+  RewardItem,
+  RoomPlayer,
+  SchoolInfo,
+  UserProfile,
+} from '../types/game';
+import {
+  formatClockNow,
+  getCurrentHabitScheduleSlot,
+  playGentleAlarmChime,
+  type DailyScheduleSlot,
+} from '../utils/habitAlarms';
+import { playSuccessSound } from '../utils/soundEffects';
+import { AlarmSettingsModal } from './AlarmSettingsModal';
+import { BabylonWorldCanvas } from './BabylonWorldCanvas';
+import { BoatRaceModal } from './BoatRaceModal';
+import { CivicBuildingQuizModal, type CivicStationType } from './CivicBuildingQuizModal';
+import { EnglishVillageModal } from './EnglishVillageModal';
+import { ExplorerShopModal } from './ExplorerShopModal';
+import { FishingGameModal } from './FishingGameModal';
+import { HabitsModal } from './HabitsModal';
+import { HospitalModal } from './HospitalModal';
+import { IslandMinimap } from './IslandMinimap';
+import { KiteGameModal } from './KiteGameModal';
+import { SMILE_LOGO_SRC } from './LandingPage';
+import { MarbleGameModal } from './MarbleGameModal';
+import { MathChallengeModal } from './MathChallengeModal';
+import { PuzzleHomeworkModal } from './PuzzleHomeworkModal';
+import { QrisUnlockModal } from './QrisUnlockModal';
+import { QuizModal } from './QuizModal';
+import { SmartMarketModal } from './SmartMarketModal';
+import { TowerClimbModal } from './TowerClimbModal';
+import { TrashCleanupModal, type CarriedTrashItem } from './TrashCleanupModal';
+import { TuanGuruModal } from './TuanGuruModal';
+import { VehicleRaceModal, type RaceVehicleType } from './VehicleRaceModal';
+
+interface GamePlayViewProps {
+  user: UserProfile;
+  school: SchoolInfo | null;
+  onUserUpdated: (user: UserProfile) => void;
+  onOpenAvatar: () => void;
+  onOpenTeacherDashboard: () => void;
+  onOpenAdminDashboard: () => void;
+  onLogout: () => void;
+}
+
+const MODERATED_EMOTES = [
+  { id: 'hi', label: 'Hai!' },
+  { id: 'lets_learn', label: 'Ayo Belajar!' },
+  { id: 'great_job', label: 'Hebat!' },
+  { id: 'need_help', label: 'Bantu Aku' },
+  { id: 'follow_me', label: 'Ikuti Aku' },
+  { id: 'wave', label: 'Salam' },
+  { id: 'cheer', label: 'Semangat!' },
+  { id: 'think', label: 'Berpikir...' },
+];
+
+const MODERATED_EMOTES_ENG: Record<string, string> = {
+  hi: 'Hi!',
+  lets_learn: "Let's Learn!",
+  great_job: 'Great Job!',
+  need_help: 'Help Me',
+  follow_me: 'Follow Me',
+  wave: 'Wave',
+  cheer: 'Cheer Up!',
+  think: 'Thinking...',
+};
+
+const ARCHIPELAGO_TABS = [
+  { slug: 'english-island', label: 'Kampung Inggris', minLevel: 1 },
+  { slug: 'smile-central', label: 'Lv.1 Central', minLevel: 1 },
+  { slug: 'literacy-island', label: 'Lv.2 Literacy', minLevel: 2 },
+  { slug: 'numeracy-island', label: 'Lv.2 Numeracy', minLevel: 2 },
+  { slug: 'hots-island', label: 'Lv.3 HOTS', minLevel: 3 },
+  { slug: 'life-skill-island', label: 'Lv.4 Life Skill', minLevel: 4 },
+  { slug: 'harmony-island', label: 'Lv.5 Harmoni', minLevel: 5 },
+  { slug: 'master-island', label: 'Lv.6 Master', minLevel: 6 },
+  { slug: 'innovation-island', label: 'Lv.7 Inovasi', minLevel: 7 },
+  { slug: 'summit-island', label: 'Lv.8 Summit', minLevel: 8 },
+  { slug: 'bonus-sky-arena', label: 'Lv.9 Bonus Sirkuit', minLevel: 9 },
+  { slug: 'bonus-galaxy-festival', label: 'Lv.10 Bonus Festival', minLevel: 10 },
+];
+
+const PROGRESSION_TABS = ARCHIPELAGO_TABS.filter((t) => t.slug !== 'english-island');
+
+const REQUIRED_ISLAND_STATIONS: { kind: string; label: string }[] = [
+  { kind: 'habit', label: 'Pos 7 Kebiasaan' },
+  { kind: 'math', label: 'Hitung Cepat' },
+  { kind: 'library', label: 'Perpustakaan' },
+  { kind: 'hospital', label: 'Rumah Sakit' },
+  { kind: 'police', label: 'Kantor Polisi' },
+  { kind: 'fire', label: 'Pos Damkar' },
+  { kind: 'uks', label: 'UKS' },
+  { kind: 'pmr', label: 'PMR' },
+  { kind: 'pramuka', label: 'Pramuka' },
+  { kind: 'market', label: 'Pasar Cerdas' },
+  { kind: 'english_village', label: 'Kampung Inggris' },
+  { kind: 'lighthouse', label: 'Mercusuar' },
+  { kind: 'tall_building', label: 'Gedung 5 Lantai' },
+  { kind: 'fishing', label: 'Memancing' },
+  { kind: 'boat_race', label: 'Balap Perahu' },
+  { kind: 'kite', label: 'Layang-Layang' },
+  { kind: 'marble', label: 'Kelereng' },
+  { kind: 'trash_bin', label: 'Pemilah Sampah' },
+  { kind: 'maze_finish', label: 'Taman Labirin' },
+];
+
+export function GamePlayView({
+  user,
+  school,
+  onUserUpdated,
+  onOpenAvatar,
+  onOpenTeacherDashboard,
+  onOpenAdminDashboard,
+  onLogout,
+}: GamePlayViewProps) {
+  const [islandSlug, setIslandSlug] = useState<string>(() => {
+    const startSlug = user.currentIsland || 'smile-central';
+    const tab = ARCHIPELAGO_TABS.find((t) => t.slug === startSlug);
+    if (startSlug !== 'english-island' && tab && tab.minLevel >= 4 && !user.premiumUnlocked) {
+      return 'smile-central';
+    }
+    return startSlug;
+  });
+  const [islands, setIslands] = useState<IslandInfo[]>([]);
+  const [quests, setQuests] = useState<QuestInfo[]>([]);
+  const [progress, setProgress] = useState<QuestProgressInfo[]>([]);
+  const [habitCompletions, setHabitCompletions] = useState<HabitCompletionInfo[]>([]);
+  const [rewards, setRewards] = useState<RewardItem[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+
+  // Multiplayer WebSocket state
+  const wsRef = useRef<WebSocket | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [roomId, setRoomId] = useState('smile-central-1');
+  const [maxPlayers, setMaxPlayers] = useState(20);
+  const [remotePlayers, setRemotePlayers] = useState<RoomPlayer[]>([]);
+  const [party, setParty] = useState<PartyState | null>(null);
+  const [partyInput, setPartyInput] = useState('');
+  const [latestEmote, setLatestEmote] = useState<{ userId: number; text: string; seq: number } | null>(null);
+  const emoteSeqRef = useRef(0);
+
+  // Interaction & UI modals
+  const [nearbyHotspot, setNearbyHotspot] = useState<InteractiveHotspot | null>(null);
+  const [activeQuestId, setActiveQuestId] = useState<number | null>(null);
+  const [showHabitsModal, setShowHabitsModal] = useState(false);
+  const [habitsAutoPick, setHabitsAutoPick] = useState(false);
+  const [initialHabitCode, setInitialHabitCode] = useState<string | null>(null);
+  const [showMathModal, setShowMathModal] = useState(false);
+  const [showAlarmSettings, setShowAlarmSettings] = useState(false);
+  const [showHospitalModal, setShowHospitalModal] = useState(false);
+  const [showPuzzleHomeworkModal, setShowPuzzleHomeworkModal] = useState(false);
+  const [showTrashModal, setShowTrashModal] = useState(false);
+  const [showTuanGuruModal, setShowTuanGuruModal] = useState(false);
+  const [showRaceModal, setShowRaceModal] = useState(false);
+  const [showFishingModal, setShowFishingModal] = useState(false);
+  const [showTowerClimbModal, setShowTowerClimbModal] = useState(false);
+  const [showMarketModal, setShowMarketModal] = useState(false);
+  const [showBoatRaceModal, setShowBoatRaceModal] = useState(false);
+  const [showEnglishVillageModal, setShowEnglishVillageModal] = useState(false);
+  const [showShopModal, setShowShopModal] = useState(false);
+  const [showKiteModal, setShowKiteModal] = useState(false);
+  const [showMarbleModal, setShowMarbleModal] = useState(false);
+  const [showQrisModal, setShowQrisModal] = useState(false);
+  const [incomingAdminCode, setIncomingAdminCode] = useState<string | null>(null);
+  const lastToastedCodeRef = useRef<string>('');
+  const [qrisTargetLabel, setQrisTargetLabel] = useState<string | undefined>(undefined);
+  const [pendingShortcutSlug, setPendingShortcutSlug] = useState<string | null>(null);
+  const [shortcutPrompt, setShortcutPrompt] = useState<{
+    slug: string;
+    label: string;
+    minLevel: number;
+    blockerSlug: string;
+    blockerName: string;
+    questsDone: number;
+    questsTotal: number;
+    stationsDone: number;
+    stationsTotal: number;
+  } | null>(null);
+  const [tuanGuruFound, setTuanGuruFound] = useState(false);
+  const [carriedTrash, setCarriedTrash] = useState<CarriedTrashItem[]>([]);
+  const [resetTrashSignal, setResetTrashSignal] = useState(0);
+  const [resetMazeSignal, setResetMazeSignal] = useState(0);
+  const [teleportCommand, setTeleportCommand] = useState<{
+    target: 'tall_building' | 'maze';
+    seq: number;
+  } | null>(null);
+  const [mazeState, setMazeState] = useState<{
+    active: boolean;
+    islandSlug: string;
+    startedAtMs: number;
+    coins: number;
+  } | null>(null);
+  const [mazeShowHint, setMazeShowHint] = useState(false);
+  const [mazeResult, setMazeResult] = useState<{
+    durationSec: number;
+    coinsCollected: number;
+    xpAwarded: number;
+    coinsAwarded: number;
+    heartBonus: number;
+  } | null>(null);
+  const mazeSubmittingRef = useRef(false);
+  const [civicInfoPanel, setCivicInfoPanel] = useState<CivicStationType | null>(null);
+  const [activeVehicle, setActiveVehicle] = useState<{
+    id: string;
+    label: string;
+    vehicleType: VehicleType;
+  } | null>(null);
+  const [dismountSignal, setDismountSignal] = useState(0);
+  const [respawnSignal, setRespawnSignal] = useState(0);
+  const [interactSignal, setInteractSignal] = useState(0);
+  const [savingExit, setSavingExit] = useState(false);
+  const [activePanel, setActivePanel] = useState<
+    null | 'quests' | 'party' | 'leaderboard' | 'board' | 'islands' | 'minigames'
+  >(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [hudMenuOpen, setHudMenuOpen] = useState(false);
+  const [isCompactLandscape, setIsCompactLandscape] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerHeight <= 520 && window.innerWidth > window.innerHeight;
+  });
+
+  // Real-time island clock & automatic daily 7 Kebiasaan schedule
+  const [now, setNow] = useState<Date>(() => new Date());
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [hornSignal, setHornSignal] = useState(0);
+  const [radarSnapshot, setRadarSnapshot] = useState<IslandRadarSnapshot | null>(null);
+  const [completedStations, setCompletedStations] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(
+        `smile_completed_${user.id}_${user.currentIsland || 'smile-central'}`,
+      );
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeScheduleReminder, setActiveScheduleReminder] = useState<DailyScheduleSlot | null>(
+    null,
+  );
+  const lastNotifiedSlotKeyRef = useRef<string>(
+    `${new Date().toISOString().slice(0, 10)}_${getCurrentHabitScheduleSlot(new Date()).id}`,
+  );
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(`smile_completed_${user.id}_${islandSlug}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setCompletedStations(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setCompletedStations([]);
+    }
+  }, [user.id, islandSlug]);
+
+  // Ensure Firestore user_unlocks state syncs automatically on refresh/re-login
+  useEffect(() => {
+    if (user.premiumUnlocked) return;
+    let active = true;
+    const checkUnlock = async (uid: string) => {
+      try {
+        const snap = await getDoc(doc(db, 'user_unlocks', uid));
+        if (!active || !snap.exists()) return;
+        const data = snap.data();
+        if (data?.premiumLevelUnlocked === true) {
+          const activatedCode = String(data.activatedCode || '').trim().toUpperCase();
+          onUserUpdated({
+            ...user,
+            premiumUnlocked: true,
+            unlockedAccessories: Array.from(
+              new Set([
+                ...(user.unlockedAccessories || ['none', 'backpack', 'glasses']),
+                'premium:level_4_10',
+              ]),
+            ),
+          });
+          if (activatedCode) {
+            void apiFetch('/api/qris/sync-unlock', {
+              method: 'POST',
+              body: JSON.stringify({ code: activatedCode }),
+            }).catch(() => {});
+          }
+        }
+      } catch {
+        // Optional Firestore unlock check
+      }
+    };
+    if (auth.currentUser) {
+      void checkUnlock(auth.currentUser.uid);
+    }
+    const unsub = onAuthStateChanged(auth, (fbU) => {
+      if (fbU) void checkUnlock(fbU.uid);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [user, onUserUpdated]);
+
+  // Real-time listener for incoming Admin-approved Top-Up codes so players see them even outside the modal
+  useEffect(() => {
+    if (user.premiumUnlocked) {
+      setIncomingAdminCode(null);
+      return;
+    }
+    let unsubUid = () => {};
+    let unsubEmail = () => {};
+    const handleSnap = (docs: Array<{ data: () => Record<string, unknown> }>) => {
+      const readyDoc = docs.find((d) => {
+        const raw = d.data();
+        return raw.status === 'ready_to_send' && typeof raw.assignedCode === 'string' && raw.assignedCode.trim().length >= 8;
+      });
+      if (readyDoc) {
+        const code = String(readyDoc.data().assignedCode || '').trim().toUpperCase();
+        setIncomingAdminCode(code);
+        if (lastToastedCodeRef.current !== code) {
+          lastToastedCodeRef.current = code;
+          setToast(`Kode aktivasi (${code}) dari Admin sudah masuk! Klik "Kode Masuk! Aktifkan" di menu atas.`);
+        }
+      }
+    };
+
+    const subscribeUser = (uid: string, email: string | null) => {
+      unsubUid();
+      unsubEmail();
+      unsubUid = onSnapshot(
+        query(collection(db, 'topup_reports'), where('uid', '==', uid)),
+        (snap) => handleSnap(snap.docs),
+        () => {},
+      );
+      const cleanEmail = (email || '').trim().toLowerCase();
+      if (cleanEmail) {
+        unsubEmail = onSnapshot(
+          query(collection(db, 'topup_reports'), where('senderEmail', '==', cleanEmail)),
+          (snap) => handleSnap(snap.docs),
+          () => {},
+        );
+      }
+    };
+
+    if (auth.currentUser && auth.currentUser.emailVerified) {
+      subscribeUser(auth.currentUser.uid, auth.currentUser.email);
+    }
+    const unsubAuth = onAuthStateChanged(auth, (fbU) => {
+      if (fbU && fbU.emailVerified) {
+        subscribeUser(fbU.uid, fbU.email);
+      } else {
+        unsubUid();
+        unsubEmail();
+      }
+    });
+
+    return () => {
+      unsubAuth();
+      unsubUid();
+      unsubEmail();
+    };
+  }, [user.premiumUnlocked]);
+
+  const markStationCompleted = useCallback(
+    (stationKind: string, playChime = true) => {
+      setCompletedStations((prev) => {
+        if (prev.includes(stationKind)) return prev;
+        const next = [...prev, stationKind];
+        try {
+          localStorage.setItem(`smile_completed_${user.id}_${islandSlug}`, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+      if (playChime) {
+        playSuccessSound(soundEnabled);
+      }
+    },
+    [user.id, islandSlug, soundEnabled],
+  );
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const current = new Date();
+      setNow(current);
+
+      const slot = getCurrentHabitScheduleSlot(current);
+      const dateKey = current.toISOString().slice(0, 10);
+      const key = `${dateKey}_${slot.id}`;
+      if (lastNotifiedSlotKeyRef.current !== key) {
+        lastNotifiedSlotKeyRef.current = key;
+        setActiveScheduleReminder(slot);
+        if (soundEnabled) {
+          playGentleAlarmChime();
+        }
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    const updateViewport = () => {
+      setIsCompactLandscape(window.innerHeight <= 520 && window.innerWidth > window.innerHeight);
+    };
+    updateViewport();
+    window.addEventListener('resize', updateViewport);
+    return () => window.removeEventListener('resize', updateViewport);
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((cur) => (cur === msg ? null : cur));
+    }, 3600);
+  }, []);
+
+  const loadWorldData = useCallback(async () => {
+    try {
+      const data = await apiFetch<{
+        islands: IslandInfo[];
+        quests: QuestInfo[];
+        progress: QuestProgressInfo[];
+        habitCompletions?: HabitCompletionInfo[];
+        rewards: RewardItem[];
+        leaderboard: LeaderboardEntry[];
+      }>('/api/world/data');
+      setIslands(data.islands);
+      setQuests(data.quests);
+      setProgress(data.progress);
+      setHabitCompletions(data.habitCompletions || []);
+      setRewards(data.rewards);
+      setLeaderboard(data.leaderboard);
+    } catch {
+      // handled silently
+    }
+  }, []);
+
+  useEffect(() => {
+    loadWorldData();
+  }, [loadWorldData]);
+
+  // WebSocket Multiplayer Connection with Reconnection
+  useEffect(() => {
+    let closedByUnmount = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let everConnected = false;
+    let failedAttempts = 0;
+
+    const connect = async () => {
+      const token = await getActiveToken();
+      if (!token || closedByUnmount) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}&island=${encodeURIComponent(islandSlug)}`;
+      const ws = new WebSocket(url);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        everConnected = true;
+        failedAttempts = 0;
+        setWsConnected(true);
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data) as Record<string, unknown>;
+          if (msg.type === 'room:state') {
+            setRoomId(String(msg.roomId || 'smile-central-1'));
+            setMaxPlayers(Number(msg.maxPlayers || 20));
+            setRemotePlayers((msg.players as RoomPlayer[]) || []);
+            setParty((msg.party as PartyState | null) ?? null);
+          } else if (msg.type === 'player:joined') {
+            const p = msg.player as RoomPlayer;
+            setRemotePlayers((prev) => {
+              if (prev.some((item) => item.userId === p.userId)) return prev;
+              return [...prev, p];
+            });
+          } else if (msg.type === 'player:updated') {
+            const p = msg.player as RoomPlayer;
+            setRemotePlayers((prev) => prev.map((item) => (item.userId === p.userId ? p : item)));
+          } else if (msg.type === 'player:moved') {
+            const uid = Number(msg.userId);
+            setRemotePlayers((prev) =>
+              prev.map((item) =>
+                item.userId === uid
+                  ? {
+                      ...item,
+                      x: Number(msg.x),
+                      y: Number(msg.y),
+                      z: Number(msg.z),
+                      ry: Number(msg.ry),
+                      animState: (msg.animState as RoomPlayer['animState']) || 'idle',
+                    }
+                  : item,
+              ),
+            );
+          } else if (msg.type === 'player:left') {
+            const uid = Number(msg.userId);
+            setRemotePlayers((prev) => prev.filter((item) => item.userId !== uid));
+          } else if (msg.type === 'player:emote') {
+            const emoteId = String(msg.emote || 'hi');
+            const found = MODERATED_EMOTES.find((e) => e.id === emoteId);
+            emoteSeqRef.current += 1;
+            setLatestEmote({
+              userId: Number(msg.userId),
+              text:
+                islandSlug === 'english-island'
+                  ? MODERATED_EMOTES_ENG[emoteId] || found?.label || emoteId
+                  : found
+                    ? found.label
+                    : emoteId,
+              seq: emoteSeqRef.current,
+            });
+          } else if (msg.type === 'party:updated') {
+            setParty((msg.party as PartyState | null) ?? null);
+          } else if (msg.type === 'party:challenge_ping') {
+            showToast(
+              `${String(msg.fromName)} mengajak kelompok mengerjakan: ${String(msg.questTitle)}`,
+            );
+          } else if (msg.type === 'error') {
+            showToast(String(msg.message || 'Terjadi kendala koneksi room.'));
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+
+      ws.onclose = () => {
+        setWsConnected(false);
+        if (!closedByUnmount) {
+          failedAttempts += 1;
+          if (!everConnected && failedAttempts >= 3) {
+            return;
+          }
+          reconnectTimer = setTimeout(connect, everConnected ? 2500 : 4000);
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      closedByUnmount = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+    };
+  }, [showToast]); // keep single socket across island switches via room:switch
+
+  const getIslandTargetStatus = useCallback(
+    (targetSlug: string) => {
+      let stationList: string[] = [];
+      if (targetSlug === islandSlug) {
+        stationList = completedStations;
+      } else {
+        try {
+          const raw = localStorage.getItem(`smile_completed_${user.id}_${targetSlug}`);
+          const parsed = raw ? JSON.parse(raw) : [];
+          stationList = Array.isArray(parsed) ? parsed : [];
+        } catch {
+          stationList = [];
+        }
+      }
+      const stationSet = new Set(stationList);
+      const islandQuests = quests.filter((q) => q.islandSlug === targetSlug);
+      const questsDone = islandQuests.filter((q) =>
+        progress.some((p) => p.questId === q.id && p.status === 'completed'),
+      ).length;
+      const questsTotal = islandQuests.length;
+      const missingStations = REQUIRED_ISLAND_STATIONS.filter((st) => !stationSet.has(st.kind));
+      const stationsTotal = REQUIRED_ISLAND_STATIONS.length;
+      const stationsDone = stationsTotal - missingStations.length;
+      const allQuestsDone = questsTotal === 0 || questsDone >= questsTotal;
+      const allStationsDone = stationsDone >= stationsTotal;
+      return {
+        questsDone,
+        questsTotal,
+        stationsDone,
+        stationsTotal,
+        missingStations,
+        isComplete: allQuestsDone && allStationsDone,
+      };
+    },
+    [completedStations, islandSlug, progress, quests, user.id],
+  );
+
+  const isIslandUnlocked = useCallback(
+    (targetSlug: string) => {
+      if (targetSlug === 'english-island') return true;
+      if (targetSlug === 'smile-central') return true;
+      if (user.premiumUnlocked) return true;
+      if (targetSlug === user.currentIsland) return true;
+
+      const tab = ARCHIPELAGO_TABS.find((t) => t.slug === targetSlug);
+      if (tab && tab.minLevel >= 4) {
+        return false;
+      }
+
+      const targetMinLevel = tab?.minLevel ?? 1;
+      const progIdx = PROGRESSION_TABS.findIndex((t) => t.slug === targetSlug);
+      if (progIdx <= 0) return true;
+
+      // Normal progression: completing prior lower-level island challenges unlocks the next level normally (e.g., Level 1 -> Level 2)
+      for (let i = 0; i < progIdx; i++) {
+        const prevTab = PROGRESSION_TABS[i];
+        if (prevTab.minLevel < targetMinLevel && !getIslandTargetStatus(prevTab.slug).isComplete) {
+          return false;
+        }
+      }
+      return true;
+    },
+    [getIslandTargetStatus, user.currentIsland, user.premiumUnlocked],
+  );
+
+  const openShortcutOrTopUpChoice = useCallback(
+    (nextSlug: string) => {
+      const targetIsland = islands.find((i) => i.slug === nextSlug);
+      const tabFallback = ARCHIPELAGO_TABS.find((t) => t.slug === nextSlug);
+      const minLvl = targetIsland?.minLevel ?? tabFallback?.minLevel ?? 2;
+      const targetLabel = targetIsland?.name || tabFallback?.label || nextSlug;
+      const progIdx = PROGRESSION_TABS.findIndex((t) => t.slug === nextSlug);
+
+      let blockerSlug = PROGRESSION_TABS[0].slug;
+      for (let i = 0; i < Math.max(1, progIdx); i++) {
+        const candidate = PROGRESSION_TABS[i];
+        if (candidate.minLevel < minLvl && !getIslandTargetStatus(candidate.slug).isComplete) {
+          blockerSlug = candidate.slug;
+          break;
+        }
+      }
+      const blockerName =
+        islands.find((i) => i.slug === blockerSlug)?.name ||
+        ARCHIPELAGO_TABS.find((t) => t.slug === blockerSlug)?.label ||
+        blockerSlug;
+      const st = getIslandTargetStatus(blockerSlug);
+
+      setShortcutPrompt({
+        slug: nextSlug,
+        label: targetLabel,
+        minLevel: minLvl,
+        blockerSlug,
+        blockerName,
+        questsDone: st.questsDone,
+        questsTotal: st.questsTotal,
+        stationsDone: st.stationsDone,
+        stationsTotal: st.stationsTotal,
+      });
+    },
+    [getIslandTargetStatus, islands],
+  );
+
+  const switchIsland = useCallback(
+    (nextSlug: string) => {
+      if (!isIslandUnlocked(nextSlug)) {
+        openShortcutOrTopUpChoice(nextSlug);
+        return;
+      }
+
+      setIslandSlug(nextSlug);
+      setNearbyHotspot(null);
+      setCarriedTrash([]);
+      setTuanGuruFound(false);
+      setMazeState(null);
+      setMazeShowHint(false);
+      if (nextSlug === 'english-island') {
+        showToast(
+          'Welcome to Kampung Inggris Island! Lingkungan pulau berbahasa Inggris dengan pengantar misi Bahasa Indonesia.',
+        );
+      }
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'room:switch', islandSlug: nextSlug }));
+      }
+      apiFetch<{ user: UserProfile }>('/api/me/checkpoint', {
+        method: 'POST',
+        body: JSON.stringify({ currentIsland: nextSlug }),
+      })
+        .then((res) => onUserUpdated(res.user))
+        .catch(() => {});
+    },
+    [isIslandUnlocked, openShortcutOrTopUpChoice, showToast, onUserUpdated],
+  );
+
+  const handleSaveAndExit = async () => {
+    setSavingExit(true);
+    try {
+      await apiFetch('/api/me/checkpoint', {
+        method: 'POST',
+        body: JSON.stringify({ currentIsland: islandSlug }),
+      });
+    } catch {
+      // still allow logging out cleanly
+    } finally {
+      setSavingExit(false);
+      onLogout();
+    }
+  };
+
+  const handleMoveEmit = useCallback(
+    (x: number, y: number, z: number, ry: number, animState: 'idle' | 'walk' | 'run' | 'jump') => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({ type: 'player:move', x, y, z, ry, animState }),
+        );
+      }
+    },
+    [],
+  );
+
+  const handleFallDamage = useCallback(
+    async (dropHeight: number) => {
+      try {
+        const res = await apiFetch<{
+          hearts: number;
+          respawned: boolean;
+          user: UserProfile;
+        }>('/api/me/hearts/damage', { method: 'POST' });
+        onUserUpdated(res.user);
+        if (res.respawned) {
+          setRespawnSignal((n) => n + 1);
+          showToast(
+            'Nyawa habis karena terjatuh! Dipindahkan ke titik aman (1 Hati tersisa). Kunjungi Rumah Sakit!',
+          );
+        } else {
+          showToast(
+            `Terjatuh dari ketinggian (${dropHeight.toFixed(1)}m): -1 Hati. Sisa ${res.hearts}/${res.user.maxHearts ?? 5} Hati!`,
+          );
+        }
+      } catch {
+        // ignore transient error
+      }
+    },
+    [onUserUpdated, showToast],
+  );
+
+  const handlePickup = useCallback(
+    async (
+      kind: 'coin' | 'key' | 'trash' | 'maze_coin',
+      itemId: string,
+      label: string,
+      trashCategory?: 'Organik' | 'Anorganik' | 'Kertas',
+    ) => {
+      const eng = islandSlug === 'english-island';
+      if (kind === 'maze_coin') {
+        setMazeState((prev) =>
+          prev ? { ...prev, coins: Math.min(3, prev.coins + 1) } : prev,
+        );
+        showToast(
+          eng
+            ? `${label} collected! Continue to the FINISH Gate.`
+            : `${label} ditemukan! Lanjutkan menuju Gerbang AKHIR.`,
+        );
+        return;
+      }
+
+      if (kind === 'trash') {
+        const category = trashCategory || 'Anorganik';
+        setCarriedTrash((prev) => {
+          if (prev.some((t) => t.id === itemId) || prev.length >= 5) return prev;
+          const next = [...prev, { id: itemId, label, category }];
+          showToast(
+            eng
+              ? `Trash picked up: ${label} (${next.length}/5)! Take it to the Trash Bin Station.`
+              : `Sampah dipungut: ${label} (${next.length}/5)! Bawa ke Stasiun Tong Sampah.`,
+          );
+          return next;
+        });
+        return;
+      }
+
+      try {
+        const res = await apiFetch<{
+          alreadyCollected: boolean;
+          xpAwarded: number;
+          coinsAwarded: number;
+          user: UserProfile;
+        }>('/api/world/pickup', {
+          method: 'POST',
+          body: JSON.stringify({ kind, itemId }),
+        });
+        onUserUpdated(res.user);
+        if (!res.alreadyCollected) {
+          if (kind === 'coin') {
+            showToast(eng ? '+5 Bonus Coins found!' : '+5 Koin bonus ditemukan!');
+          } else {
+            showToast(
+              eng
+                ? `${label} found (+${res.xpAwarded} XP, +${res.coinsAwarded} Coins)! Visit the Library!`
+                : `${label} ditemukan (+${res.xpAwarded} XP, +${res.coinsAwarded} Koin)! Kunjungi Perpustakaan!`,
+            );
+          }
+        }
+      } catch {
+        // ignore transient error
+      }
+    },
+    [islandSlug, onUserUpdated, showToast],
+  );
+
+  const handleRaceClose = useCallback(() => {
+    setShowRaceModal(false);
+    loadWorldData();
+  }, [loadWorldData]);
+
+  const handleRaceFinished = useCallback(
+    (updatedUser: UserProfile, rank: number, xpAwarded: number, coinsAwarded: number) => {
+      onUserUpdated(updatedUser);
+      showToast(
+        islandSlug === 'english-island'
+          ? `Finished #${rank}/5! You earned +${xpAwarded} XP & +${coinsAwarded} Coins!`
+          : `Finish Posisi #${rank}/5! Kamu memperoleh +${xpAwarded} XP & +${coinsAwarded} Koin!`,
+      );
+      loadWorldData();
+    },
+    [islandSlug, onUserUpdated, showToast, loadWorldData],
+  );
+
+  const handleHotspotInteract = useCallback(
+    (hotspot: InteractiveHotspot) => {
+      if (hotspot.kind === 'portal' && hotspot.targetIsland) {
+        switchIsland(hotspot.targetIsland);
+        return;
+      }
+      if (hotspot.kind === 'board') {
+        setActivePanel('board');
+        return;
+      }
+      if (hotspot.kind === 'habit') {
+        setInitialHabitCode(null);
+        setHabitsAutoPick(Boolean(hotspot.autoOpenOnEnter));
+        setShowHabitsModal(true);
+        return;
+      }
+      if (hotspot.kind === 'math') {
+        setShowMathModal(true);
+        return;
+      }
+      if (hotspot.kind === 'clock') {
+        setShowAlarmSettings(true);
+        return;
+      }
+      if (hotspot.kind === 'hospital') {
+        setShowHospitalModal(true);
+        return;
+      }
+      if (hotspot.kind === 'library') {
+        setShowPuzzleHomeworkModal(true);
+        return;
+      }
+      if (hotspot.kind === 'trash_bin') {
+        setShowTrashModal(true);
+        return;
+      }
+      if (hotspot.kind === 'tuan_guru') {
+        setTuanGuruFound(true);
+        setShowTuanGuruModal(true);
+        return;
+      }
+      if (hotspot.kind === 'tall_building') {
+        setShowTowerClimbModal(true);
+        return;
+      }
+      if (hotspot.kind === 'education_office') {
+        showToast(
+          islandSlug === 'english-island'
+            ? 'Education Office: Walk inside the open lobby & take the stairs to see staff working on Floors 1–3!'
+            : 'Gedung Kantor Pendidikan: Masuk lewat lobi lantai 1 dan naik tangga untuk melihat staf bekerja di lantai 1–3!',
+        );
+        return;
+      }
+      if (hotspot.kind === 'fishing') {
+        setShowFishingModal(true);
+        return;
+      }
+      if (hotspot.kind === 'market') {
+        setShowMarketModal(true);
+        return;
+      }
+      if (hotspot.kind === 'boat_race') {
+        setShowBoatRaceModal(true);
+        return;
+      }
+      if (hotspot.kind === 'english_village') {
+        setShowEnglishVillageModal(true);
+        return;
+      }
+      if (hotspot.kind === 'kite') {
+        setShowKiteModal(true);
+        return;
+      }
+      if (hotspot.kind === 'marble') {
+        setShowMarbleModal(true);
+        return;
+      }
+      if (hotspot.kind === 'maze_start') {
+        setMazeState((prev) => {
+          if (prev?.active && prev.islandSlug === islandSlug) return prev;
+          showToast(
+            islandSlug === 'english-island'
+              ? 'Maze Challenge Started! Find the exit to the FINISH Gate!'
+              : 'Game Taman Labirin Dimulai! Temukan jalur keluar menuju Gerbang AKHIR (FINISH)!',
+          );
+          return { active: true, islandSlug, startedAtMs: Date.now(), coins: 0 };
+        });
+        return;
+      }
+      if (hotspot.kind === 'maze_finish') {
+        if (!mazeState?.active) {
+          showToast(
+            islandSlug === 'english-island'
+              ? 'Enter through the START Gate (Green) first to begin the Maze Challenge!'
+              : 'Masuk terlebih dahulu lewat Gerbang AWAL (Hijau) untuk memulai tantangan Taman Labirin!',
+          );
+          return;
+        }
+        if (mazeSubmittingRef.current) return;
+        mazeSubmittingRef.current = true;
+        const durationSec = Math.max(2, Math.round((Date.now() - mazeState.startedAtMs) / 1000));
+        const coinsCollected = mazeState.coins;
+        setMazeState(null);
+        setMazeShowHint(false);
+        apiFetch<{
+          durationSec: number;
+          coinsCollected: number;
+          xpAwarded: number;
+          coinsAwarded: number;
+          heartBonus: number;
+          user: UserProfile;
+        }>('/api/maze/complete', {
+          method: 'POST',
+          body: JSON.stringify({ islandSlug, durationSec, coinsCollected }),
+        })
+          .then((res) => {
+            onUserUpdated(res.user);
+            markStationCompleted('maze_finish');
+            setMazeResult({
+              durationSec: res.durationSec,
+              coinsCollected: res.coinsCollected,
+              xpAwarded: res.xpAwarded,
+              coinsAwarded: res.coinsAwarded,
+              heartBonus: res.heartBonus,
+            });
+            loadWorldData();
+          })
+          .catch(() => {
+            showToast(
+              islandSlug === 'english-island'
+                ? 'Escaped the Garden Maze!'
+                : 'Berhasil keluar dari Taman Labirin!',
+            );
+          })
+          .finally(() => {
+            mazeSubmittingRef.current = false;
+          });
+        return;
+      }
+      if (
+        hotspot.kind === 'police' ||
+        hotspot.kind === 'fire' ||
+        hotspot.kind === 'uks' ||
+        hotspot.kind === 'pmr' ||
+        hotspot.kind === 'pramuka' ||
+        hotspot.kind === 'lighthouse'
+      ) {
+        setCivicInfoPanel(hotspot.kind);
+        return;
+      }
+      if (hotspot.kind === 'vehicle') {
+        setInteractSignal((n) => n + 1);
+        return;
+      }
+      if (hotspot.kind === 'star') {
+        showToast(
+          islandSlug === 'english-island'
+            ? 'Knowledge Star found! Complete NPC missions for official XP & Coins.'
+            : 'Bintang Pengetahuan ditemukan! Selesaikan misi NPC untuk XP & Koin resmi.',
+        );
+        return;
+      }
+      if (hotspot.kind === 'npc' && hotspot.questCode) {
+        const q = quests.find((item) => item.code === hotspot.questCode);
+        if (q) {
+          setActiveQuestId(q.id);
+        } else {
+          setActivePanel('quests');
+        }
+      }
+    },
+    [quests, switchIsland, showToast, islandSlug, mazeState, onUserUpdated, loadWorldData],
+  );
+
+  const sendEmote = (emoteId: string) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'player:emote', emote: emoteId }));
+    }
+  };
+
+  const isEnglishIsland = islandSlug === 'english-island';
+  const xpIntoLevel = user.level >= 10 ? 150 : user.xp % 150;
+  const xpPercent = user.level >= 10 ? 100 : Math.min(100, Math.round((xpIntoLevel / 150) * 100));
+  const currentIslandName =
+    islands.find((i) => i.slug === islandSlug)?.name ||
+    (isEnglishIsland ? 'KAMPUNG INGGRIS ISLAND' : 'SMILE CENTRAL');
+  const playerCount = Math.max(1, remotePlayers.length);
+  const clockInfo = formatClockNow(now);
+  const currentScheduleSlot = getCurrentHabitScheduleSlot(now);
+  const heartsCount = user.hearts ?? 5;
+  const maxHeartsCount = user.maxHearts ?? 5;
+  const keysCount = (user.collectedKeys || []).length;
+  const periodDisplay = isEnglishIsland
+    ? clockInfo.period === 'Pagi'
+      ? 'Morning'
+      : clockInfo.period === 'Siang'
+        ? 'Noon'
+        : clockInfo.period === 'Sore'
+          ? 'Afternoon'
+          : 'Night'
+    : clockInfo.period;
+  const anyModalOpen = Boolean(
+    activeQuestId ||
+      activePanel ||
+      showHabitsModal ||
+      showMathModal ||
+      showAlarmSettings ||
+      showHospitalModal ||
+      showPuzzleHomeworkModal ||
+      showTrashModal ||
+      showTuanGuruModal ||
+      showRaceModal ||
+      showFishingModal ||
+      showTowerClimbModal ||
+      showMarketModal ||
+      showBoatRaceModal ||
+      showEnglishVillageModal ||
+      showShopModal ||
+      showKiteModal ||
+      showMarbleModal ||
+      mazeResult !== null ||
+      civicInfoPanel !== null,
+  );
+
+  const islandMainQuestDone = quests.some(
+    (q) =>
+      q.islandSlug === islandSlug &&
+      progress.some((p) => p.questId === q.id && p.status === 'completed'),
+  );
+  const effectiveCompletedStations = islandMainQuestDone && !completedStations.includes('npc')
+    ? [...completedStations, 'npc']
+    : completedStations;
+
+  const isNearbyCompleted = Boolean(
+    nearbyHotspot &&
+      (effectiveCompletedStations.includes(nearbyHotspot.kind) ||
+        (nearbyHotspot.kind === 'maze_start' &&
+          effectiveCompletedStations.includes('maze_finish'))),
+  );
+
+  return (
+    <div className="relative h-screen w-screen overflow-hidden bg-sky-100">
+      {/* 3D World */}
+      <BabylonWorldCanvas
+        islandSlug={islandSlug}
+        myUserId={user.id}
+        myAvatar={user.avatarConfig}
+        myName={user.avatarConfig?.characterName || user.displayName}
+        myLevel={user.level}
+        collectedKeys={user.collectedKeys || []}
+        remotePlayers={remotePlayers}
+        latestEmote={latestEmote}
+        onMoveEmit={handleMoveEmit}
+        onHotspotChange={setNearbyHotspot}
+        onInteract={handleHotspotInteract}
+        onFallDamage={handleFallDamage}
+        onPickup={handlePickup}
+        onVehicleChange={(veh) => {
+          setActiveVehicle(veh);
+          if (veh && veh.vehicleType !== 'bicycle') {
+            showToast(
+              isEnglishIsland
+                ? `Driving ${veh.label}! Click "5-Player Race!" for the 3D race.`
+                : `Naik ${veh.label}! Tekan "Balapan 5 Peserta!" untuk lomba balap 3D.`,
+            );
+          }
+        }}
+        onRadarUpdate={setRadarSnapshot}
+        completedKinds={effectiveCompletedStations}
+        soundEnabled={soundEnabled}
+        hornSignal={hornSignal}
+        dismountSignal={dismountSignal}
+        respawnSignal={respawnSignal}
+        interactSignal={interactSignal}
+        resetTrashSignal={resetTrashSignal}
+        resetMazeSignal={resetMazeSignal}
+        teleportCommand={teleportCommand}
+        isModalOpen={anyModalOpen}
+      />
+
+      {/* Live Island Minimap Radar (hidden by default; positioned beneath top-right Menu) */}
+      {!anyModalOpen && (
+        <IslandMinimap
+          snapshot={radarSnapshot}
+          completedKinds={effectiveCompletedStations}
+          isEnglishIsland={isEnglishIsland}
+          hidden={hudMenuOpen}
+        />
+      )}
+
+      {/* Minimal Top HUD Strip (unobstructed 3D walking by default) */}
+      <div className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-2 p-2 sm:p-3">
+        {/* Compact Player Badge */}
+        <div className="pointer-events-auto flex items-center gap-2 sm:gap-2.5 rounded-xl border border-white/15 bg-slate-900/80 px-2.5 py-1.5 text-white shadow-lg backdrop-blur-md">
+          <img
+            src={SMILE_LOGO_SRC}
+            alt="Logo SMILE"
+            referrerPolicy="no-referrer"
+            className="h-6 sm:h-7 w-auto object-contain shrink-0"
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-bold leading-tight">
+              <span className="max-w-[90px] sm:max-w-[140px] truncate">
+                {user.avatarConfig?.characterName || user.displayName}
+              </span>
+              <span className="text-yellow-300 tabular-nums shrink-0">Lv.{user.level}</span>
+            </div>
+            {!isCompactLandscape && (
+              <div className="mt-0.5 hidden sm:flex items-center gap-1.5">
+                <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-700">
+                  <div
+                    className="h-full bg-blue-500 transition-all"
+                    style={{ width: `${xpPercent}%` }}
+                  />
+                </div>
+                <span className="text-[10px] text-slate-300 font-mono-tabular">{user.xp} XP</span>
+              </div>
+            )}
+          </div>
+          <div className="h-5 w-px bg-white/15 shrink-0" />
+          <div className="flex items-center gap-2 text-[11px] sm:text-xs font-extrabold tabular-nums">
+            <button
+              type="button"
+              onClick={() => setShowHospitalModal(true)}
+              title={
+                isEnglishIsland
+                  ? 'Hearts (HP) — click for Medical Clinic info'
+                  : 'Status Nyawa (Hati) — klik untuk info Rumah Sakit'
+              }
+              className="flex items-center gap-0.5 cursor-pointer"
+            >
+              <Heart className="h-3.5 w-3.5 fill-rose-500 text-rose-500 sm:hidden" />
+              <span className="sm:hidden text-rose-300">{heartsCount}</span>
+              <span className="hidden sm:flex items-center gap-0.5">
+                {Array.from({ length: maxHeartsCount }).map((_, idx) => (
+                  <Heart
+                    key={idx}
+                    className={`h-3.5 w-3.5 ${
+                      idx < heartsCount ? 'fill-rose-500 text-rose-500' : 'text-slate-600'
+                    }`}
+                  />
+                ))}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowShopModal(true)}
+              title={isEnglishIsland ? 'Explorer Shop & Top Up' : 'Toko Penjelajah & Top Up Koin'}
+              className="inline-flex items-center gap-0.5 text-yellow-300 hover:text-yellow-200 cursor-pointer"
+            >
+              <Coins className="h-3.5 w-3.5" />
+              {user.coins}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPuzzleHomeworkModal(true)}
+              title={
+                isEnglishIsland
+                  ? 'Map Keys & Library Homework'
+                  : 'Kunci Peta & Tugas PR Perpustakaan'
+              }
+              className="inline-flex items-center gap-0.5 text-amber-300 hover:text-amber-200 cursor-pointer"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              {keysCount}
+            </button>
+          </div>
+        </div>
+
+        {/* Right Compact Island Badge + Sound + ⋮ Menu ▾ Toggle */}
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActivePanel('islands')}
+            title="Pilih Pulau & Level Petualangan (Lv.1–10)"
+            className="hidden sm:flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-900/80 px-2.5 py-1.5 text-xs font-bold text-white shadow-lg backdrop-blur-md hover:bg-slate-800 cursor-pointer"
+          >
+            <span
+              className={`h-2 w-2 rounded-full shrink-0 ${
+                wsConnected ? 'bg-emerald-400' : 'bg-amber-400'
+              }`}
+            />
+            <MapPin className="h-3.5 w-3.5 text-yellow-300 shrink-0" />
+            <span className="max-w-[140px] truncate">{currentIslandName}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSoundEnabled((v) => !v)}
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-slate-900/80 text-white shadow-lg backdrop-blur-md hover:bg-slate-800 cursor-pointer"
+            title={
+              isEnglishIsland
+                ? soundEnabled
+                  ? 'Mute sound'
+                  : 'Unmute sound'
+                : soundEnabled
+                  ? 'Matikan suara'
+                  : 'Nyalakan suara'
+            }
+            aria-label={isEnglishIsland ? 'Toggle Sound' : 'Aktif/Nonaktifkan Suara'}
+          >
+            {soundEnabled ? (
+              <Volume2 className="h-4 w-4 text-emerald-300" />
+            ) : (
+              <VolumeX className="h-4 w-4 text-rose-300" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setHudMenuOpen((v) => !v)}
+            aria-expanded={hudMenuOpen}
+            className={`flex min-h-[36px] items-center gap-1 rounded-xl border px-2.5 sm:px-3 py-1.5 text-xs font-extrabold shadow-lg backdrop-blur-md cursor-pointer transition-colors ${
+              hudMenuOpen
+                ? 'border-yellow-300 bg-yellow-400 text-slate-950 hover:bg-yellow-300'
+                : 'border-yellow-300/45 bg-slate-900/85 text-white hover:bg-slate-800'
+            }`}
+            title={
+              isEnglishIsland
+                ? hudMenuOpen
+                  ? 'Hide Menu'
+                  : 'Open Menu, Islands & Quests'
+                : hudMenuOpen
+                  ? 'Sembunyikan Menu'
+                  : 'Buka Menu Pulau, Misi & Pengaturan'
+            }
+          >
+            <MoreVertical className="h-4 w-4 shrink-0" />
+            <span>
+              {hudMenuOpen
+                ? isEnglishIsland
+                  ? 'Close'
+                  : 'Tutup'
+                : 'Menu'}
+            </span>
+            {hudMenuOpen ? (
+              <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Expandable Floating Menu Drawer (Shown only when ⋮ Menu ▾ is clicked) */}
+      {hudMenuOpen && !anyModalOpen && (
+        <>
+          <button
+            type="button"
+            aria-label={isEnglishIsland ? 'Close menu backdrop' : 'Tutup menu'}
+            onClick={() => setHudMenuOpen(false)}
+            className="fixed inset-0 z-25 bg-slate-950/35 backdrop-blur-[1px] cursor-default"
+          />
+          <div className="pointer-events-auto fixed top-13 sm:top-15 right-2 sm:right-3 left-2 sm:left-auto sm:w-[660px] max-w-[calc(100vw-1rem)] max-h-[calc(100vh-4rem)] overflow-y-auto z-30 rounded-2xl border border-white/20 bg-slate-900/95 p-3 sm:p-4 text-white shadow-2xl backdrop-blur-md space-y-3">
+            {/* Row 1: XP Status + Live Clock & 7 Kebiasaan Schedule */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-800/75 px-3 py-2">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                  <span className="text-yellow-300">{currentIslandName}</span>
+                  <span aria-hidden="true" className="text-slate-500">·</span>
+                  <span className="inline-flex items-center gap-1 text-emerald-300 tabular-nums">
+                    <span
+                      className={`h-2 w-2 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                    />
+                    {playerCount}/{maxPlayers} {isEnglishIsland ? 'Players' : 'Pemain'} ({roomId})
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="h-2 w-28 overflow-hidden rounded-full bg-slate-700">
+                    <div
+                      className="h-full bg-blue-500 transition-all"
+                      style={{ width: `${xpPercent}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] font-mono-tabular text-slate-300">
+                    Lv.{user.level} / 10 · {user.xp} XP
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setShowAlarmSettings(true);
+                }}
+                className="flex items-center gap-2 rounded-xl border border-amber-300/35 bg-slate-900/90 px-3 py-1.5 text-left hover:bg-slate-800 cursor-pointer"
+              >
+                <Clock className="h-4 w-4 text-yellow-300 shrink-0" />
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-extrabold">
+                    <span className="font-mono-tabular text-yellow-300">{clockInfo.hhmmss}</span>
+                    <span className="text-emerald-300">{periodDisplay}</span>
+                  </div>
+                  <div className="flex items-center gap-1 text-[10px] text-slate-300">
+                    <Bell className="h-3 w-3 text-amber-300" />
+                    <span>
+                      {currentScheduleSlot.category} ({currentScheduleSlot.startHHMM}–{currentScheduleSlot.endHHMM})
+                    </span>
+                  </div>
+                </div>
+              </button>
+            </div>
+
+            {/* Row 2: Island Selector */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
+                  {isEnglishIsland ? 'Switch Island' : 'Pilih Pulau Petualangan'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHudMenuOpen(false);
+                    setActivePanel('islands');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-blue-500 cursor-pointer"
+                >
+                  <Compass className="h-3 w-3" />
+                  <span>{isEnglishIsland ? 'All Islands' : 'Daftar Pulau'}</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {ARCHIPELAGO_TABS.map((tab) => {
+                  const unlocked = isIslandUnlocked(tab.slug);
+                  const tabLabel =
+                    isEnglishIsland && tab.slug === 'english-island'
+                      ? 'English Village'
+                      : tab.label;
+                  return (
+                    <button
+                      key={tab.slug}
+                      type="button"
+                      onClick={() => {
+                        switchIsland(tab.slug);
+                        setHudMenuOpen(false);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        islandSlug === tab.slug
+                          ? 'bg-blue-600 text-white'
+                          : unlocked
+                            ? 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                            : 'bg-slate-800/50 text-slate-400/80 hover:bg-slate-800'
+                      }`}
+                    >
+                      {!unlocked && <Lock className="h-3 w-3 text-amber-300" />}
+                      <span>{tabLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Row 3: Action Grid */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setActivePanel('quests');
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-slate-700 cursor-pointer"
+              >
+                <BookOpen className="h-3.5 w-3.5 text-yellow-300 shrink-0" />
+                <span>{isEnglishIsland ? 'Quests' : 'Misi'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setShowMathModal(true);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-300/35 bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
+              >
+                <Calculator className="h-3.5 w-3.5 shrink-0" />
+                <span>{isEnglishIsland ? 'Quick Math 5' : 'Hitung Cepat 5'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setActivePanel('minigames');
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-300/40 bg-cyan-700 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-cyan-600 cursor-pointer"
+              >
+                <Gamepad2 className="h-3.5 w-3.5 text-yellow-300 shrink-0" />
+                <span>{isEnglishIsland ? 'Mini-Games' : 'Mini-Game'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setShowEnglishVillageModal(true);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300/40 bg-emerald-700 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-600 cursor-pointer"
+              >
+                <GraduationCap className="h-3.5 w-3.5 text-yellow-300 shrink-0" />
+                <span>{isEnglishIsland ? 'English Village' : 'Kampung Inggris'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setShowShopModal(true);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-300/40 bg-amber-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-amber-500 cursor-pointer"
+              >
+                <Store className="h-3.5 w-3.5 text-yellow-100 shrink-0" />
+                <span>{isEnglishIsland ? 'Shop' : 'Toko'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setPendingShortcutSlug(null);
+                  setQrisTargetLabel('Pintas Semua Level (Lv. 2–10)');
+                  setShowQrisModal(true);
+                }}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-extrabold cursor-pointer ${
+                  user.premiumUnlocked
+                    ? 'border-emerald-300/40 bg-emerald-600 text-white hover:bg-emerald-500'
+                    : incomingAdminCode
+                      ? 'border-emerald-300 bg-emerald-500 text-white hover:bg-emerald-400 animate-pulse'
+                      : 'border-amber-300/50 bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 hover:brightness-105'
+                }`}
+              >
+                {user.premiumUnlocked ? (
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <QrCode className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>
+                  {user.premiumUnlocked
+                    ? isEnglishIsland
+                      ? 'All Lv.1–10 Active ✓'
+                      : 'Akses Lv.1–10 ✓'
+                    : incomingAdminCode
+                      ? isEnglishIsland
+                        ? 'Code Ready! Activate'
+                        : 'Kode Masuk! Aktifkan'
+                      : isEnglishIsland
+                        ? 'Top-Up Shortcut'
+                        : 'Top-Up Pintas Lv.2–10'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setInitialHabitCode(null);
+                  setHabitsAutoPick(false);
+                  setShowHabitsModal(true);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/30 bg-emerald-800 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
+              >
+                <ClipboardCheck className="h-3.5 w-3.5 text-yellow-300 shrink-0" />
+                <span>{isEnglishIsland ? '7 Habits' : '7 Kebiasaan'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setShowTrashModal(true);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-lime-400/35 bg-teal-800 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-teal-700 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5 text-lime-300 shrink-0" />
+                <span className="tabular-nums">
+                  {isEnglishIsland ? 'Trash' : 'Sampah'} ({carriedTrash.length}/5)
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setShowTuanGuruModal(true);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300/40 bg-emerald-900 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 cursor-pointer"
+              >
+                <Trees className="h-3.5 w-3.5 text-yellow-300 shrink-0" />
+                <span>
+                  {isEnglishIsland
+                    ? tuanGuruFound
+                      ? 'Tutor ✓'
+                      : 'Find Tutor'
+                    : tuanGuruFound
+                      ? 'Tuan Guru ✓'
+                      : 'Cari Tuan Guru'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setTeleportCommand((prev) => ({ target: 'tall_building', seq: (prev?.seq ?? 0) + 1 }));
+                  showToast(
+                    isEnglishIsland
+                      ? 'Heading to the 5-Story Adventure Tower — enter and climb the stairs!'
+                      : 'Menuju gerbang Gedung Petualang 5 Tingkat — silakan masuk dan naik tangga ke atap!',
+                  );
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-sky-300/40 bg-sky-900 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-sky-800 cursor-pointer"
+              >
+                <Building2 className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                <span>{isEnglishIsland ? 'Tower' : 'Gedung'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setTeleportCommand((prev) => ({ target: 'maze', seq: (prev?.seq ?? 0) + 1 }));
+                  showToast(
+                    isEnglishIsland
+                      ? 'Heading to the Maze START Gate! Enter the green gate to begin.'
+                      : 'Menuju Gerbang AWAL Taman Labirin! Masuk lewat gerbang hijau untuk mulai.',
+                  );
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300/40 bg-green-900 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-green-800 cursor-pointer"
+              >
+                <Timer className="h-3.5 w-3.5 text-yellow-300 shrink-0" />
+                <span>{isEnglishIsland ? 'Maze' : 'Labirin'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setShowPuzzleHomeworkModal(true);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-400/30 bg-indigo-800 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 cursor-pointer"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-yellow-300 shrink-0" />
+                <span>{isEnglishIsland ? 'Homework & Map' : 'PR & Peta'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  setActivePanel('party');
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-slate-700 cursor-pointer"
+              >
+                <Users className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                <span>{isEnglishIsland ? 'Party' : 'Kelompok'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  loadWorldData();
+                  setActivePanel('leaderboard');
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-slate-700 cursor-pointer"
+              >
+                <Trophy className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                <span>{isEnglishIsland ? 'Ranks' : 'Peringkat'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  onOpenAvatar();
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-slate-700 cursor-pointer"
+              >
+                <UserCog className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                <span>Avatar</span>
+              </button>
+              {(user.role === 'teacher' || user.role === 'admin') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHudMenuOpen(false);
+                    onOpenTeacherDashboard();
+                  }}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white shadow hover:bg-emerald-700 cursor-pointer"
+                >
+                  <LayoutDashboard className="h-3.5 w-3.5 shrink-0" />
+                  <span>{isEnglishIsland ? 'Teacher Panel' : 'Dashboard Guru'}</span>
+                </button>
+              )}
+              {user.role === 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHudMenuOpen(false);
+                    onOpenAdminDashboard();
+                  }}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-400 px-2.5 py-1.5 text-xs font-bold text-slate-950 shadow hover:bg-amber-500 cursor-pointer"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>Admin</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={savingExit}
+                onClick={() => {
+                  setHudMenuOpen(false);
+                  handleSaveAndExit();
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-300/35 bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-amber-200 hover:bg-slate-700 hover:text-white cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {isEnglishIsland
+                    ? savingExit
+                      ? 'Saving...'
+                      : 'Save & Exit'
+                    : savingExit
+                      ? 'Menyimpan...'
+                      : 'Simpan & Keluar'}
+                </span>
+              </button>
+            </div>
+
+            {/* Row 4: Quick Emotes & Controls Hint */}
+            <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <Smile className="h-4 w-4 text-yellow-300 shrink-0" />
+                {MODERATED_EMOTES.map((em) => (
+                  <button
+                    key={em.id}
+                    type="button"
+                    onClick={() => {
+                      sendEmote(em.id);
+                      setHudMenuOpen(false);
+                    }}
+                    className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isEnglishIsland ? MODERATED_EMOTES_ENG[em.id] || em.label : em.label}
+                  </button>
+                ))}
+              </div>
+              <div className="hidden md:block text-[11px] text-slate-300">
+                {isEnglishIsland
+                  ? 'Controls: WASD Move · Shift Run · Space Jump · E Drive / Interact · F Exit Vehicle'
+                  : 'Kontrol Keyboard: WASD Gerak · Shift Lari · Space Lompat · E Naik / Interaksi · F Turun Kendaraan'}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Active 7 Kebiasaan Automatic Schedule Reminder Banner */}
+      {activeScheduleReminder && (
+        <div className="pointer-events-auto fixed top-13 sm:top-16 left-1/2 z-40 w-[92vw] max-w-lg -translate-x-1/2 rounded-2xl border-2 border-yellow-400 bg-slate-900/95 p-3 sm:p-4 text-white shadow-2xl backdrop-blur-md">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-yellow-400 text-slate-950">
+                <Bell className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-xs font-bold text-yellow-300 font-mono-tabular">
+                  JADWAL OTOMATIS 7 KEBIASAAN · {activeScheduleReminder.startHHMM}–{activeScheduleReminder.endHHMM}
+                </div>
+                <div className="text-sm font-extrabold text-white">
+                  {activeScheduleReminder.title}
+                </div>
+                <p className="mt-1 text-xs text-slate-200 leading-relaxed">
+                  {activeScheduleReminder.reminderNote}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveScheduleReminder(null)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+              aria-label="Tutup pengingat"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="mt-3 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveScheduleReminder(null)}
+              className="rounded-lg border border-white/20 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-white/10 cursor-pointer"
+            >
+              Nanti Saja
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setInitialHabitCode(activeScheduleReminder.habitCode);
+                setActiveScheduleReminder(null);
+                setShowHabitsModal(true);
+              }}
+              className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 cursor-pointer"
+            >
+              Kerjakan Misi Kebiasaan
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {toast && !activeScheduleReminder && (
+        <div className="pointer-events-none fixed top-13 sm:top-16 left-1/2 z-40 max-w-[90vw] -translate-x-1/2 rounded-xl border border-yellow-300/40 bg-slate-900/90 px-3.5 py-2 text-center text-xs font-bold text-yellow-200 shadow-lg backdrop-blur-md">
+          {toast}
+        </div>
+      )}
+
+      {/* Active Taman Labirin Game HUD */}
+      {mazeState?.active && !anyModalOpen && (
+        <div className="pointer-events-auto fixed top-13 left-2.5 lg:top-16 lg:left-4 z-30 w-56 sm:w-64 rounded-2xl border border-emerald-400/40 bg-slate-900/90 p-3 text-white shadow-2xl backdrop-blur-md space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-300">
+              <Timer className="h-4 w-4" />
+              <span>{isEnglishIsland ? 'Garden Maze Challenge' : 'Tantangan Taman Labirin'}</span>
+            </div>
+            <span className="font-mono-tabular rounded-lg bg-emerald-500/20 px-2 py-0.5 text-xs font-black text-yellow-300">
+              {Math.max(0, Math.floor((now.getTime() - mazeState.startedAtMs) / 1000))}
+              {isEnglishIsland ? 's' : 'd'}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] text-slate-200">
+            <span>
+              {isEnglishIsland
+                ? 'START (Green) → FINISH (Gold)'
+                : 'AWAL (Hijau) → AKHIR (Emas)'}
+            </span>
+            <span className="font-bold text-yellow-300 tabular-nums">
+              {isEnglishIsland ? 'Coins' : 'Koin'}: {mazeState.coins}/3
+            </span>
+          </div>
+
+          {mazeShowHint && (
+            <div className="rounded-xl bg-slate-950/90 p-2 text-center">
+              <svg viewBox="0 0 100 100" className="mx-auto h-28 w-28">
+                <rect x="0" y="0" width="100" height="100" fill="#064E3B" rx="6" />
+                {/* Corridor solution path hint */}
+                <polyline
+                  points="10,95 10,90 30,90 30,70 10,70 10,50 50,50 50,30 70,30 70,10 90,10 90,5"
+                  fill="none"
+                  stroke="#FACC15"
+                  strokeWidth="4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <circle cx="10" cy="94" r="4.5" fill="#22C55E" />
+                <circle cx="90" cy="6" r="4.5" fill="#FDE047" />
+              </svg>
+              <div className="mt-1 text-[10px] text-amber-200">
+                {isEnglishIsland
+                  ? 'Follow the yellow path from Green to Gold!'
+                  : 'Ikuti garis kuning dari titik Hijau ke titik Emas!'}
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setMazeShowHint((v) => !v)}
+              className="flex-1 rounded-lg bg-slate-800 px-2 py-1.5 text-[11px] font-bold text-sky-300 hover:bg-slate-700 cursor-pointer"
+            >
+              {isEnglishIsland
+                ? mazeShowHint
+                  ? 'Hide Map'
+                  : 'Map Hint'
+                : mazeShowHint
+                  ? 'Tutup Peta'
+                  : 'Petunjuk Peta'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setResetMazeSignal((n) => n + 1);
+                setMazeState({
+                  active: true,
+                  islandSlug,
+                  startedAtMs: Date.now(),
+                  coins: 0,
+                });
+              }}
+              className="rounded-lg bg-amber-400 px-2.5 py-1.5 text-[11px] font-extrabold text-slate-950 hover:bg-amber-300 cursor-pointer"
+            >
+              {isEnglishIsland ? 'Restart' : 'Ulangi'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Active Driving Vehicle HUD Banner */}
+      {activeVehicle && !anyModalOpen && (
+        <div
+          className={`pointer-events-auto fixed z-30 flex flex-wrap items-center rounded-2xl border border-sky-300/40 bg-slate-900/90 text-white shadow-xl backdrop-blur-md ${
+            isCompactLandscape
+              ? 'top-13 right-2.5 gap-1.5 px-2.5 py-1.5'
+              : 'bottom-44 sm:bottom-12 right-3 sm:right-4 gap-2 px-3.5 py-2'
+          }`}
+        >
+          <div>
+            <div className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+              {isEnglishIsland ? 'Driving' : 'Sedang Berkendara'}
+            </div>
+            <div className="text-xs font-extrabold">{activeVehicle.label}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setHornSignal((n) => n + 1)}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/20 bg-slate-800 px-2 py-1 text-[11px] sm:text-xs font-bold text-yellow-300 hover:bg-slate-700 cursor-pointer"
+            title={isEnglishIsland ? 'Sound Horn (H)' : 'Bunyikan Klakson (H)'}
+          >
+            <Volume2 className="h-3.5 w-3.5" />
+            <span>{isEnglishIsland ? 'Horn (H)' : 'Klakson (H)'}</span>
+          </button>
+          {activeVehicle.vehicleType !== 'bicycle' && (
+            <button
+              type="button"
+              onClick={() => setShowRaceModal(true)}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] sm:text-xs font-extrabold text-slate-950 hover:bg-emerald-400 cursor-pointer"
+            >
+              <Flag className="h-3.5 w-3.5" />
+              <span>{isEnglishIsland ? '5-Player Race!' : 'Balapan 5 Peserta!'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setDismountSignal((n) => n + 1)}
+            className="rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] sm:text-xs font-extrabold text-slate-950 hover:bg-amber-300 cursor-pointer"
+          >
+            {isEnglishIsland ? 'Exit (F)' : 'Turun (F)'}
+          </button>
+        </div>
+      )}
+
+      {/* Proximity Prompt */}
+      {nearbyHotspot && !anyModalOpen && (
+        <div
+          className={`pointer-events-auto fixed left-1/2 z-30 -translate-x-1/2 flex justify-center ${
+            isCompactLandscape
+              ? 'bottom-10 w-[260px] max-w-[60vw]'
+              : 'bottom-40 sm:bottom-10 w-[90vw] max-w-md'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => handleHotspotInteract(nearbyHotspot)}
+            className="flex items-center gap-2.5 sm:gap-3 rounded-2xl border border-yellow-300 bg-slate-900/90 px-3.5 py-2 sm:px-5 sm:py-2.5 text-left text-white shadow-xl backdrop-blur-md hover:bg-slate-800 cursor-pointer"
+          >
+            <span className="flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-yellow-400 text-xs font-extrabold text-slate-950">
+              E
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm font-extrabold text-yellow-300">
+                <span className="truncate">{nearbyHotspot.label}</span>
+                {isNearbyCompleted && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/25 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                    <CheckCircle2 className="h-3 w-3" />
+                    {isEnglishIsland ? 'Done' : 'Selesai'}
+                  </span>
+                )}
+              </div>
+              <div className="truncate text-[10px] sm:text-[11px] text-slate-200">{nearbyHotspot.sublabel}</div>
+            </div>
+          </button>
+        </div>
+      )}
+
+      {/* Quiz Modal */}
+      {activeQuestId !== null && (
+        <QuizModal
+          questId={activeQuestId}
+          onClose={() => {
+            setActiveQuestId(null);
+            loadWorldData();
+          }}
+          onProgressUpdated={(updated) => {
+            onUserUpdated(updated);
+            markStationCompleted('npc');
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* 5-Question Basic Arithmetic Challenge Modal */}
+      {showMathModal && (
+        <MathChallengeModal
+          onClose={() => {
+            setShowMathModal(false);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            markStationCompleted('math');
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Automatic Daily Schedule & Real-Time Clock Modal */}
+      {showAlarmSettings && (
+        <AlarmSettingsModal
+          now={now}
+          soundEnabled={soundEnabled}
+          onToggleSound={() => setSoundEnabled((v) => !v)}
+          onSelectHabitFromSchedule={(habitCode) => {
+            setShowAlarmSettings(false);
+            setInitialHabitCode(habitCode);
+            setHabitsAutoPick(false);
+            setShowHabitsModal(true);
+          }}
+          onClose={() => setShowAlarmSettings(false)}
+        />
+      )}
+
+      {/* 7 Kebiasaan Anak Indonesia Hebat Modal */}
+      {showHabitsModal && (
+        <HabitsModal
+          currentLevel={user.level}
+          completions={habitCompletions}
+          initialHabitCode={initialHabitCode}
+          autoPickMode={habitsAutoPick}
+          currentHour={now.getHours()}
+          onClose={() => {
+            setShowHabitsModal(false);
+            setInitialHabitCode(null);
+            setHabitsAutoPick(false);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            markStationCompleted('habit');
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Rumah Sakit / Pos Medis Modal */}
+      {showHospitalModal && (
+        <HospitalModal
+          user={user}
+          onClose={() => {
+            setShowHospitalModal(false);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            markStationCompleted('hospital');
+            loadWorldData();
+          }}
+          onOpenQuiz={() => setCivicInfoPanel('hospital')}
+        />
+      )}
+
+      {/* Perpustakaan PR & Teka-Teki Kunci Peta Modal */}
+      {showPuzzleHomeworkModal && (
+        <PuzzleHomeworkModal
+          user={user}
+          islandSlug={islandSlug}
+          onClose={() => {
+            setShowPuzzleHomeworkModal(false);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            markStationCompleted('library');
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Eco Cleanup & Sorted Trash Bin Modal */}
+      {showTrashModal && (
+        <TrashCleanupModal
+          carriedTrash={carriedTrash}
+          onClose={() => setShowTrashModal(false)}
+          onCleanupSuccess={(updatedUser, cleanedCount) => {
+            onUserUpdated(updatedUser);
+            markStationCompleted('trash_bin');
+            setCarriedTrash([]);
+            setResetTrashSignal((n) => n + 1);
+            showToast(`${cleanedCount} sampah berhasil dipilah & dibuang! Pulau bersih kembali.`);
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* 3D 5-Participant Vehicle Race Modal (Mobil, Sepeda Motor, Skuter) */}
+      {showRaceModal && activeVehicle && activeVehicle.vehicleType !== 'bicycle' && (
+        <VehicleRaceModal
+          vehicleType={activeVehicle.vehicleType as RaceVehicleType}
+          playerName={user.avatarConfig?.characterName || user.displayName}
+          playerAvatar={user.avatarConfig}
+          soundEnabled={soundEnabled}
+          onClose={handleRaceClose}
+          onRaceFinished={handleRaceFinished}
+        />
+      )}
+
+      {/* Memancing Ikan Nusantara Modal */}
+      {showFishingModal && (
+        <FishingGameModal
+          islandName={currentIslandName}
+          playerName={user.avatarConfig?.characterName || user.displayName}
+          playerAvatar={user.avatarConfig}
+          onClose={() => {
+            setShowFishingModal(false);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            markStationCompleted('fishing');
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Tantangan Puncak Menara 5 Lantai Modal */}
+      {showTowerClimbModal && (
+        <TowerClimbModal
+          islandName={currentIslandName}
+          onClose={() => {
+            setShowTowerClimbModal(false);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            markStationCompleted('tall_building');
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Pasar Pulau & Belanja Cerdas Modal */}
+      {showMarketModal && (
+        <SmartMarketModal
+          islandName={currentIslandName}
+          onClose={() => {
+            setShowMarketModal(false);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            markStationCompleted('market');
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* 3D Balap Perahu & Dayung Antar Pulau Modal */}
+      {showBoatRaceModal && (
+        <BoatRaceModal
+          islandName={currentIslandName}
+          playerName={user.avatarConfig?.characterName || user.displayName}
+          playerAvatar={user.avatarConfig}
+          soundEnabled={soundEnabled}
+          onClose={() => {
+            setShowBoatRaceModal(false);
+            loadWorldData();
+          }}
+          onRaceFinished={(updatedUser, rank, xpAwarded, coinsAwarded) => {
+            onUserUpdated(updatedUser);
+            markStationCompleted('boat_race');
+            showToast(`Lomba Perahu Finish #${rank}/5! +${xpAwarded} XP & +${coinsAwarded} Koin!`);
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Kampung Inggris (Kelas 7, 8 & 9 + Benda 3D) Modal */}
+      {showEnglishVillageModal && (
+        <EnglishVillageModal
+          islandName={currentIslandName}
+          userGrade={user.gradeLevel}
+          onClose={() => {
+            setShowEnglishVillageModal(false);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            markStationCompleted('english_village');
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Mini-Game Hub Launcher Modal */}
+      {activePanel === 'minigames' && (
+        <ModalShell
+          title={isEnglishIsland ? 'Island Mini-Games Hub' : 'Mini-Game Pulau Petualangan'}
+          onClose={() => setActivePanel(null)}
+        >
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Pilih mini-game yang ingin kamu mainkan langsung atau temukan lokasinya di sekitar pulau untuk menambah XP, Koin, dan memulihkan Hati:
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePanel(null);
+                  setShowFishingModal(true);
+                }}
+                className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-sky-500 hover:bg-sky-50/60 cursor-pointer"
+              >
+                <Fish className="h-6 w-6 text-sky-600 shrink-0 mt-0.5" />
+                <div className="flex-1">
+                  <div className="flex items-center justify-between gap-2 text-sm font-extrabold text-slate-900">
+                    <span>Memancing di Dermaga</span>
+                    {effectiveCompletedStations.includes('fishing') && (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Tarik-ulur kail di tepi laut dan tangkap 3 Ikan Nusantara bergizi.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePanel(null);
+                  setShowTowerClimbModal(true);
+                }}
+                className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-amber-500 hover:bg-amber-50/60 cursor-pointer"
+              >
+                <Building2 className="h-6 w-6 text-amber-600 shrink-0 mt-0.5" />
+                <div className="flex-1">
+                  <div className="flex items-center justify-between gap-2 text-sm font-extrabold text-slate-900">
+                    <span>Puncak Menara 5 Lantai</span>
+                    {effectiveCompletedStations.includes('tall_building') && (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Uji keseimbangan dan jawab teka-teki tiap lantai sebelum waktu habis.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePanel(null);
+                  setShowMarketModal(true);
+                }}
+                className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-orange-500 hover:bg-orange-50/60 cursor-pointer"
+              >
+                <ShoppingBag className="h-6 w-6 text-orange-600 shrink-0 mt-0.5" />
+                <div className="flex-1">
+                  <div className="flex items-center justify-between gap-2 text-sm font-extrabold text-slate-900">
+                    <span>Pasar &amp; Belanja Cerdas</span>
+                    {effectiveCompletedStations.includes('market') && (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Bedakan kebutuhan vs keinginan, atur tabungan, dan hitung kembalian.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePanel(null);
+                  setShowBoatRaceModal(true);
+                }}
+                className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-cyan-500 hover:bg-cyan-50/60 cursor-pointer"
+              >
+                <Waves className="h-6 w-6 text-cyan-600 shrink-0 mt-0.5" />
+                <div className="flex-1">
+                  <div className="flex items-center justify-between gap-2 text-sm font-extrabold text-slate-900">
+                    <span>Balap Perahu Antar Pulau</span>
+                    {effectiveCompletedStations.includes('boat_race') && (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Lomba dayung 5 perahu cadik 3D melewati arus dorong dan karang laut.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePanel(null);
+                  setShowKiteModal(true);
+                }}
+                className="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50/40 p-4 text-left hover:border-rose-500 hover:bg-rose-50 cursor-pointer"
+              >
+                <Wind className="h-6 w-6 text-rose-600 shrink-0 mt-0.5" />
+                <div className="flex-1">
+                  <div className="flex items-center justify-between gap-2 text-sm font-extrabold text-slate-900">
+                    <span>Layang-Layang &amp; Hitung Geometri</span>
+                    {effectiveCompletedStations.includes('kite') && (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Atur panjang benang, stabilkan layang-layang di angin, dan hitung tinggi/luasnya.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePanel(null);
+                  setShowMarbleModal(true);
+                }}
+                className="flex items-start gap-3 rounded-xl border border-blue-200 bg-blue-50/40 p-4 text-left hover:border-blue-500 hover:bg-blue-50 cursor-pointer"
+              >
+                <CircleDot className="h-6 w-6 text-blue-700 shrink-0 mt-0.5" />
+                <div className="flex-1">
+                  <div className="flex items-center justify-between gap-2 text-sm font-extrabold text-slate-900">
+                    <span>Bermain Kelereng &amp; Berhitung</span>
+                    {effectiveCompletedStations.includes('marble') && (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Sentil kelereng keluar kalang sambil menaklukkan soal rasio dan peluang.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePanel(null);
+                  setShowEnglishVillageModal(true);
+                }}
+                className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 text-left hover:border-emerald-500 hover:bg-emerald-50 cursor-pointer sm:col-span-2"
+              >
+                <GraduationCap className="h-6 w-6 text-emerald-700 shrink-0 mt-0.5" />
+                <div className="flex-1">
+                  <div className="flex items-center justify-between gap-2 text-sm font-extrabold text-slate-900">
+                    <span>Kampung Inggris (Kelas 7, 8 &amp; 9)</span>
+                    {effectiveCompletedStations.includes('english_village') && (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Kenali benda nyata dengan suara pelafalan bahasa Inggris dan taklukkan 5 tantangan dasar sesuai jenjang SMP.
+                  </p>
+                </div>
+              </button>
+            </div>
+          </div>
+        </ModalShell>
+      )}
+
+      {/* Toko Penjelajah: Perlengkapan, Materi Ilmu, Tips Sukses/Belajar/Pergaulan */}
+      {showShopModal && (
+        <ExplorerShopModal
+          user={user}
+          onClose={() => {
+            setShowShopModal(false);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Mini-Game Layang-Layang & Perhitungan */}
+      {showKiteModal && (
+        <KiteGameModal
+          onClose={() => {
+            setShowKiteModal(false);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            markStationCompleted('kite');
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Mini-Game Bermain Kelereng & Belajar */}
+      {showMarbleModal && (
+        <MarbleGameModal
+          onClose={() => {
+            setShowMarbleModal(false);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            markStationCompleted('marble');
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Selesai Game Taman Labirin Modal */}
+      {mazeResult && (
+        <ModalShell title="Taman Labirin Berhasil Ditaklukkan!" onClose={() => setMazeResult(null)}>
+          <div className="space-y-4">
+            <div className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+              <Trophy className="h-8 w-8 text-amber-500 shrink-0" />
+              <div>
+                <div className="text-sm font-extrabold text-emerald-950">
+                  Selamat Keluar dari Gerbang Akhir Labirin!
+                </div>
+                <p className="mt-0.5 text-xs text-emerald-800">
+                  Waktu tempuh: <strong className="tabular-nums">{mazeResult.durationSec} detik</strong> · Koin Labirin: <strong>{mazeResult.coinsCollected}/3</strong>
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 text-center">
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-3">
+                <div className="text-[11px] font-bold text-blue-700">Bonus XP</div>
+                <div className="mt-1 text-lg font-extrabold text-blue-900 tabular-nums">
+                  +{mazeResult.xpAwarded}
+                </div>
+              </div>
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                <div className="text-[11px] font-bold text-amber-700">Total Koin</div>
+                <div className="mt-1 text-lg font-extrabold text-amber-900 tabular-nums">
+                  +{mazeResult.coinsAwarded}
+                </div>
+              </div>
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3">
+                <div className="text-[11px] font-bold text-rose-700">Pemulihan Hati</div>
+                <div className="mt-1 text-lg font-extrabold text-rose-900 tabular-nums">
+                  +{mazeResult.heartBonus} Hati
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMazeResult(null);
+                  setResetMazeSignal((n) => n + 1);
+                  setMazeState({
+                    active: true,
+                    islandSlug,
+                    startedAtMs: Date.now(),
+                    coins: 0,
+                  });
+                }}
+                className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Main Lagi
+              </button>
+              <button
+                type="button"
+                onClick={() => setMazeResult(null)}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 cursor-pointer"
+              >
+                Lanjut Jelajah
+              </button>
+            </div>
+          </div>
+        </ModalShell>
+      )}
+
+      {/* Misi Khusus Mencari Tuan Guru Modal */}
+      {showTuanGuruModal && (
+        <TuanGuruModal
+          islandSlug={islandSlug}
+          foundMode={tuanGuruFound}
+          hasBadge={(user.badges || []).includes('tuan_guru_scholar')}
+          carriedTrash={carriedTrash}
+          party={party}
+          onInviteParty={() => {
+            if (wsRef.current?.readyState === WebSocket.OPEN) {
+              wsRef.current.send(
+                JSON.stringify({
+                  type: 'party:invite_quest',
+                  questTitle: 'Misi Khusus Tuan Guru di Pulau',
+                  islandSlug,
+                }),
+              );
+              showToast('Ajakan Misi Khusus Tuan Guru dikirim ke anggota kelompok!');
+            }
+          }}
+          onClose={() => setShowTuanGuruModal(false)}
+          onMissionSuccess={(updatedUser, badgeUnlocked) => {
+            onUserUpdated(updatedUser);
+            markStationCompleted('tuan_guru');
+            showToast(
+              badgeUnlocked
+                ? 'Misi Tuan Guru selesai! Lencana Murid Teladan Tuan Guru terbuka!'
+                : 'Misi Tuan Guru selesai! +60 XP & Koin ditambahkan.',
+            );
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Pos Polisi, Pos Pemadam Kebakaran, UKS, PMR, Pramuka & Kuis P3K Rumah Sakit */}
+      {civicInfoPanel && (
+        <CivicBuildingQuizModal
+          station={civicInfoPanel}
+          soundEnabled={soundEnabled}
+          onStationSolved={(st) => markStationCompleted(st, false)}
+          onClose={() => {
+            setCivicInfoPanel(null);
+            loadWorldData();
+          }}
+          onUpdated={(updated) => {
+            onUserUpdated(updated);
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Choice Box when Selecting Locked Island (Normal Challenge vs Shortcut Top-Up QRIS) */}
+      {shortcutPrompt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-amber-300/60 bg-white shadow-2xl">
+            <div className="flex items-center justify-between bg-slate-900 px-5 py-4 text-white">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-400 text-slate-950">
+                  <Lock className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                    Pilihan Akses · Level {shortcutPrompt.minLevel}
+                  </div>
+                  <h3 className="text-sm font-extrabold">{shortcutPrompt.label}</h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShortcutPrompt(null)}
+                className="rounded-lg p-1 text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {shortcutPrompt.minLevel <= 3 ? (
+                <p className="text-xs leading-relaxed text-slate-700">
+                  Untuk melaju normal ke <strong>{shortcutPrompt.label}</strong> tanpa Top-Up,
+                  selesaikan dulu semua tantangan di <strong>{shortcutPrompt.blockerName}</strong>{' '}
+                  (Misi: <strong>{shortcutPrompt.questsDone}/{shortcutPrompt.questsTotal}</strong> ·
+                  Pos Tantangan:{' '}
+                  <strong>
+                    {shortcutPrompt.stationsDone}/{shortcutPrompt.stationsTotal}
+                  </strong>
+                  ). Atau pilih <strong>Jalur Pintas Top-Up QRIS</strong> untuk langsung menuju ke
+                  level mana saja sekarang!
+                </p>
+              ) : (
+                <p className="text-xs leading-relaxed text-slate-700">
+                  <strong>{shortcutPrompt.label}</strong> (Level {shortcutPrompt.minLevel}) dan jalur
+                  pintas langsung ke seluruh level 2–10 membutuhkan aktivasi{' '}
+                  <strong>Top-Up QRIS</strong>. Lakukan Top-Up sekarang untuk membuka akses penuh
+                  permanen!
+                </p>
+              )}
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = shortcutPrompt;
+                    setShortcutPrompt(null);
+                    setActivePanel(null);
+                    setPendingShortcutSlug(target.slug);
+                    setQrisTargetLabel(`${target.label} (Level ${target.minLevel})`);
+                    setShowQrisModal(true);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-3 text-xs font-extrabold text-slate-950 shadow-sm hover:bg-amber-300 cursor-pointer"
+                >
+                  <QrCode className="h-4 w-4 shrink-0" />
+                  <span>Pintas Sekarang via Top-Up QRIS</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const blocker = shortcutPrompt.blockerSlug;
+                    setShortcutPrompt(null);
+                    setActivePanel(null);
+                    if (blocker !== islandSlug && isIslandUnlocked(blocker)) {
+                      switchIsland(blocker);
+                    }
+                    showToast(
+                      `Selesaikan semua Misi & Pos Tantangan di ${shortcutPrompt.blockerName} untuk lanjut normal ke Level berikutnya!`,
+                    );
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-800 hover:bg-slate-50 cursor-pointer"
+                >
+                  <Compass className="h-4 w-4 text-blue-700 shrink-0" />
+                  <span>
+                    {shortcutPrompt.minLevel <= 3
+                      ? `Hadapi Tantangan ${shortcutPrompt.blockerName} (Jalur Normal)`
+                      : `Kembali ke ${shortcutPrompt.blockerName}`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal QRIS Top-Up & Aktivasi Kode Akses Penuh / Pintas Level */}
+      {showQrisModal && (
+        <QrisUnlockModal
+          user={user}
+          targetIslandLabel={qrisTargetLabel}
+          onClose={() => {
+            setShowQrisModal(false);
+            setPendingShortcutSlug(null);
+          }}
+          onUnlocked={(updated) => {
+            onUserUpdated(updated);
+            const jumpSlug = pendingShortcutSlug;
+            setPendingShortcutSlug(null);
+            if (jumpSlug) {
+              setIslandSlug(jumpSlug);
+              if (wsRef.current?.readyState === WebSocket.OPEN) {
+                wsRef.current.send(JSON.stringify({ type: 'room:switch', islandSlug: jumpSlug }));
+              }
+              apiFetch<{ user: UserProfile }>('/api/me/checkpoint', {
+                method: 'POST',
+                body: JSON.stringify({ currentIsland: jumpSlug }),
+              })
+                .then((res) => onUserUpdated(res.user))
+                .catch(() => {});
+              showToast('Top-Up QRIS berhasil! Langsung meluncur ke pulau pilihanmu!');
+            } else {
+              showToast('Akses Permanen Level 2–10 aktif! Selamat berpetualang!');
+            }
+            loadWorldData();
+          }}
+        />
+      )}
+
+      {/* Quests Panel */}
+      {activePanel === 'quests' && (
+        <ModalShell
+          title={isEnglishIsland ? 'Archipelago Quests' : 'Daftar Misi Kepulauan'}
+          onClose={() => setActivePanel(null)}
+        >
+          <div className="space-y-3">
+            {quests.map((q) => {
+              const prog = progress.find((p) => p.questId === q.id);
+              const done = prog?.status === 'completed';
+              const targetIsland = islands.find((i) => i.slug === q.islandSlug);
+              const reqLevel = targetIsland?.minLevel ?? 1;
+              const locked = !isIslandUnlocked(q.islandSlug);
+              return (
+                <div
+                  key={q.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                      <span className="text-blue-700 font-bold">
+                        {targetIsland?.name || q.islandSlug.toUpperCase()}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{q.questType === 'main' ? 'Misi Utama' : 'Misi Tambahan'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Level {reqLevel}</span>
+                    </div>
+                    <div className="font-bold text-slate-900">{q.title}</div>
+                    <p className="text-xs text-slate-600">{q.description}</p>
+                    <div className="flex items-center gap-3 text-xs font-bold text-slate-700 pt-1 tabular-nums">
+                      <span className="text-blue-700">+{q.xpReward} XP</span>
+                      <span className="text-amber-600">+{q.coinReward} Koin</span>
+                      <span>NPC: {q.npcName}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {q.islandSlug !== islandSlug && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActivePanel(null);
+                          switchIsland(q.islandSlug);
+                        }}
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Ke Pulau
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (locked) {
+                          setActivePanel(null);
+                          openShortcutOrTopUpChoice(q.islandSlug);
+                          return;
+                        }
+                        setActivePanel(null);
+                        setActiveQuestId(q.id);
+                      }}
+                      className={`rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+                        locked
+                          ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                          : done
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-blue-700 text-white hover:bg-blue-800'
+                      }`}
+                    >
+                      {locked ? `Buka / Pintas (Lv.${reqLevel})` : done ? 'Selesai (Ulangi)' : 'Kerjakan Misi'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </ModalShell>
+      )}
+
+      {/* Party / Group Modal */}
+      {activePanel === 'party' && (
+        <ModalShell title="Kelompok Belajar Multiplayer" onClose={() => setActivePanel(null)}>
+          <div className="space-y-5">
+            <p className="text-xs leading-relaxed text-slate-600">
+              Bentuk kelompok maksimal 4 siswa untuk belajar bersama dan mengirim ajakan misi ke
+              anggota kelompok di dalam room.
+            </p>
+
+            {party ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs text-emerald-700 font-semibold">Kode Kelompok Aktif</div>
+                    <div className="text-xl font-extrabold text-emerald-950 font-mono-tabular">
+                      {party.code}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => wsRef.current?.send(JSON.stringify({ type: 'party:leave' }))}
+                    className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 cursor-pointer"
+                  >
+                    Keluar Kelompok
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold text-slate-700">
+                    Anggota ({party.memberIds.length}/4):
+                  </div>
+                  {party.memberIds.map((id) => {
+                    const member = remotePlayers.find((p) => p.userId === id);
+                    return (
+                      <div
+                        key={id}
+                        className="flex items-center justify-between rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-800 border border-emerald-100"
+                      >
+                        <span>{member?.characterName || `Siswa #${id}`}</span>
+                        <span className="text-slate-500">Lv.{member?.level || 1}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    wsRef.current?.send(
+                      JSON.stringify({
+                        type: 'party:invite_quest',
+                        questTitle: quests.find((q) => q.islandSlug === islandSlug)?.title || 'Tantangan Pulau',
+                        islandSlug,
+                      }),
+                    );
+                    showToast('Ajakan tantangan dikirim ke semua anggota kelompok!');
+                  }}
+                  className="w-full rounded-xl bg-blue-700 py-2.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
+                >
+                  Ajak Kelompok Kerjakan Misi di Pulau Ini
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+                  <div className="font-bold text-sm text-slate-900">Buat Kelompok Baru</div>
+                  <p className="text-xs text-slate-600">
+                    Dapatkan kode tim 6 karakter untuk dibagikan kepada teman sekelas.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => wsRef.current?.send(JSON.stringify({ type: 'party:create' }))}
+                    className="w-full rounded-lg bg-blue-700 py-2 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
+                  >
+                    Buat Kode Kelompok
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+                  <div className="font-bold text-sm text-slate-900">Gabung Kode Kelompok</div>
+                  <input
+                    type="text"
+                    placeholder="Contoh: TIM-123"
+                    value={partyInput}
+                    onChange={(e) => setPartyInput(e.target.value.toUpperCase())}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono-tabular focus:border-blue-600 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      wsRef.current?.send(JSON.stringify({ type: 'party:join', code: partyInput }))
+                    }
+                    className="w-full rounded-lg bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                  >
+                    Gabung Kelompok
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="border-t border-slate-100 pt-4">
+              <div className="text-xs font-bold text-slate-700 mb-2">
+                Pemain Aktif di Room ({remotePlayers.length})
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {remotePlayers.map((p) => (
+                  <div
+                    key={p.userId}
+                    className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    <span className="font-semibold text-slate-800 truncate">{p.characterName}</span>
+                    <span className="text-slate-500 tabular-nums">Lv.{p.level}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </ModalShell>
+      )}
+
+      {/* Leaderboard & Badges Modal */}
+      {activePanel === 'leaderboard' && (
+        <ModalShell title="Peringkat Sekolah & Lencana" onClose={() => setActivePanel(null)}>
+          <div className="space-y-6">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 mb-2">
+                Lencana Terbuka ({user.badges.length})
+              </h3>
+              {user.badges.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Selesaikan misi dari NPC di pulau untuk membuka lencana pertamamu.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {rewards
+                    .filter((r) => user.badges.includes(r.code))
+                    .map((b) => (
+                      <div
+                        key={b.code}
+                        className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3"
+                      >
+                        <Award className="h-5 w-5 text-amber-600 shrink-0" />
+                        <div>
+                          <div className="text-xs font-bold text-slate-900">{b.name}</div>
+                          <div className="text-[11px] text-slate-600">{b.description}</div>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 mb-2">
+                Papan Peringkat {school?.name || 'Sekolah'}
+              </h3>
+              <div className="overflow-hidden rounded-xl border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-100 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2">#</th>
+                      <th className="px-3 py-2">Penjelajah</th>
+                      <th className="px-3 py-2 text-right">Lencana</th>
+                      <th className="px-3 py-2 text-right">Level</th>
+                      <th className="px-3 py-2 text-right">XP</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {leaderboard.map((row, idx) => (
+                      <tr
+                        key={row.id}
+                        className={row.id === user.id ? 'bg-blue-50 font-bold' : 'bg-white'}
+                      >
+                        <td className="px-3 py-2 tabular-nums">{idx + 1}</td>
+                        <td className="px-3 py-2 text-slate-900">{row.characterName}</td>
+                        <td className="px-3 py-2 text-right text-slate-600 tabular-nums">
+                          {row.badgeCount}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums">Lv.{row.level}</td>
+                        <td className="px-3 py-2 text-right font-mono-tabular text-blue-700">
+                          {row.xp}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </ModalShell>
+      )}
+
+      {/* Info Board Modal */}
+      {activePanel === 'board' && (
+        <ModalShell title="Papan Informasi Kepulauan SMILE LEARNING QUEST" onClose={() => setActivePanel(null)}>
+          <div className="space-y-4 text-sm text-slate-700">
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-2">
+              <div className="font-bold text-blue-900 flex items-center gap-2">
+                <Compass className="h-4 w-4" />
+                <span>Peta Kepulauan Level 1 sampai Level 10 (Termasuk 2 Level Bonus)</span>
+              </div>
+              <p className="text-xs leading-relaxed">
+                Jelajahi 12 pulau edukasi mulai dari{' '}
+                <strong>Pulau Kampung Inggris (100% dunia berbahasa Inggris dengan pengantar misi Bahasa Indonesia Kelas 7–9)</strong>,{' '}
+                <strong>Level 1 (SMILE CENTRAL)</strong>,{' '}
+                <strong>Level 2 (Literacy &amp; Numeracy)</strong>,{' '}
+                <strong>Level 3–5 (HOTS, Life Skill Anti-Bullying/Narkoba/Hoaks, &amp; Harmony)</strong>,{' '}
+                <strong>Level 6–8 (Master, Innovation, &amp; Champion Summit)</strong>, hingga{' '}
+                <strong>Level Bonus 9–10 (Sky Circuit Arena &amp; Starlight Festival Island)</strong>!
+              </p>
+            </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-2">
+              <div className="font-bold text-emerald-900 flex items-center gap-2">
+                <Sparkles className="h-4 w-4" />
+                <span>Balapan Kendaraan 5 Peserta, Tuan Guru &amp; Gedung 5 Lantai</span>
+              </div>
+              <ul className="list-disc pl-5 text-xs space-y-1">
+                <li>
+                  Naiki <strong>Mobil, Sepeda Motor, atau Skuter</strong> lalu klik{' '}
+                  <strong>Balapan 5 Peserta!</strong> untuk lomba di lintasan tanjakan &amp; turunan sambil mengumpulkan koin dan menghindari tong kayu serta tumpukan pasir.
+                </li>
+                <li>
+                  Temukan <strong>Tuan Guru</strong> di rimbunan pohon pinus dan bambu untuk
+                  mengerjakan misi khusus kebersihan pulau atau tugas kelompok.
+                </li>
+                <li>
+                  Lompati <strong>Gedung 5 Lantai</strong> serta atap Perpustakaan, Rumah Sakit, dan Pos Damkar untuk mengambil koin bonus &amp; kunci peta.
+                </li>
+                <li>
+                  Buka pulau berikutnya dengan mencapai syarat <strong>Level</strong> atau menyelesaikan <strong>Misi Utama</strong> pulau sebelumnya!
+                </li>
+              </ul>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setActivePanel('islands')}
+                className="w-full rounded-xl bg-amber-400 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-amber-300 cursor-pointer"
+              >
+                Buka Pilihan Pulau (Lv.1–10)
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivePanel('quests')}
+                className="w-full rounded-xl bg-blue-700 py-2.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
+              >
+                Lihat Daftar Misi Sekarang
+              </button>
+            </div>
+          </div>
+        </ModalShell>
+      )}
+
+      {/* Archipelago Island Selector & Level Progression Modal */}
+      {activePanel === 'islands' && (
+        <ModalShell title="Pilih Pulau & Progres Level (Lv.1–10)" onClose={() => setActivePanel(null)}>
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Selesaikan tantangan tiap level (<strong>Misi Utama + 19 Pos Tantangan</strong>) agar
+              level berikutnya terbuka secara <strong>normal</strong> (misal lulus Level 1 langsung
+              membuka Level 2), <strong>atau pilih jalur pintas Top-Up QRIS</strong> untuk langsung
+              membuka dan mengunjungi level mana saja sekarang!
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {ARCHIPELAGO_TABS.map((tab) => {
+                const islandObj = islands.find((i) => i.slug === tab.slug);
+                const minLvl = islandObj?.minLevel ?? tab.minLevel;
+                const unlocked = isIslandUnlocked(tab.slug);
+                const isHere = islandSlug === tab.slug;
+                const st = getIslandTargetStatus(tab.slug);
+
+                return (
+                  <div
+                    key={tab.slug}
+                    className={`flex flex-col justify-between rounded-xl border p-4 ${
+                      isHere
+                        ? 'border-blue-600 bg-blue-50/70'
+                        : unlocked
+                          ? 'border-slate-200 bg-white'
+                          : 'border-slate-200 bg-slate-50'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-1 text-[11px] font-bold">
+                        <span className="rounded-md bg-slate-900 px-2 py-0.5 text-yellow-300 tabular-nums">
+                          {tab.slug === 'english-island' ? 'Gratis · Latihan' : `Level ${minLvl}`}
+                        </span>
+                        <span
+                          className={`tabular-nums ${
+                            st.isComplete ? 'text-emerald-700 font-extrabold' : 'text-slate-600'
+                          }`}
+                        >
+                          Misi {st.questsDone}/{Math.max(1, st.questsTotal)} · Pos {st.stationsDone}/
+                          {st.stationsTotal}
+                        </span>
+                      </div>
+                      <div className="text-sm font-extrabold text-slate-900">
+                        {islandObj?.name || tab.label}
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        {islandObj?.description ||
+                          'Jelajahi gedung bertingkat, tantangan hitung cepat, dan misi karakter.'}
+                      </p>
+                      {isHere && st.missingStations.length > 0 && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[10px] font-semibold text-amber-950">
+                          Sisa target di pulau ini:{' '}
+                          {st.missingStations
+                            .slice(0, 6)
+                            .map((m) => m.label)
+                            .join(', ')}
+                          {st.missingStations.length > 6
+                            ? ` (+${st.missingStations.length - 6} lainnya)`
+                            : ''}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="mt-3 pt-2 border-t border-slate-100 space-y-2">
+                      {isHere ? (
+                        <div
+                          className={`text-center rounded-lg py-1.5 text-xs font-extrabold ${
+                            st.isComplete
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-blue-100 text-blue-800'
+                          }`}
+                        >
+                          {st.isComplete
+                            ? 'Semua Target Selesai ✓ (Level Berikutnya Terbuka)'
+                            : 'Sedang Berada Di Sini'}
+                        </div>
+                      ) : unlocked ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            switchIsland(tab.slug);
+                            setActivePanel(null);
+                          }}
+                          className="w-full rounded-lg bg-blue-700 py-2 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
+                        >
+                          Kunjungi Pulau Ini
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActivePanel(null);
+                              setPendingShortcutSlug(tab.slug);
+                              setQrisTargetLabel(`${islandObj?.name || tab.label} (Level ${minLvl})`);
+                              setShowQrisModal(true);
+                            }}
+                            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 py-2 text-[11px] font-extrabold text-slate-950 hover:bg-amber-300 cursor-pointer"
+                          >
+                            <QrCode className="h-3.5 w-3.5 shrink-0" />
+                            <span>Pintas Langsung · Top-Up QRIS</span>
+                          </button>
+                          {minLvl <= 3 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActivePanel(null);
+                                openShortcutOrTopUpChoice(tab.slug);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            >
+                              Atau Lanjut Jalur Tantangan Normal
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </ModalShell>
+      )}
+    </div>
+  );
+}
+
+function ModalShell({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm">
+      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+          <h2 className="text-lg font-extrabold text-slate-900">{title}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+            aria-label="Tutup"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-6">{children}</div>
+      </div>
+    </div>
+  );
+}
