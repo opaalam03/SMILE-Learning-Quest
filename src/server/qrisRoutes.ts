@@ -682,16 +682,39 @@ export function registerQrisRoutes(app: Express) {
   // Admin: Sync codes created directly on Firestore client or update PG mirror (merge, never overwrite)
   app.post('/api/admin/qris/sync-mirror', requireSqlDb, requireAuth, requireRole('admin'), async (req, res) => {
     try {
+      const LEGACY_CUTOFF_MS = 1797084720000;
+      const REVOKED_REP_IDS = new Set([
+        'dana_19vr14wb_1797082759603',
+        'dana_qb2qqqg0_1797081748854',
+        'dana_yfj8wdtq_1797080060973',
+        'dana_epu7kyvm_1797080057071',
+        'dana_g0ddel7h_1797080056436',
+        'dana_5zj9oc31_1797079804731',
+      ]);
       let currentCodes = await getStoredCodes();
       if (Array.isArray(req.body?.codes)) {
-        currentCodes = mergeServerCodes(currentCodes, req.body.codes as TopupCodeServer[]);
+        const incomingCodes = (req.body.codes as TopupCodeServer[]).filter((c) => {
+          const isTappi =
+            c.redeemedByUid === 'chbSC5JiYWP19lNMWiYrObsSPFD2' ||
+            (c.redeemedByEmail || '').trim().toLowerCase() === 'tappitandi12@admin.smk.belajar.id' ||
+            (c.reportId && REVOKED_REP_IDS.has(c.reportId));
+          return !(isTappi && (c.updatedAtMs || 0) < LEGACY_CUTOFF_MS);
+        });
+        currentCodes = mergeServerCodes(currentCodes, incomingCodes);
         await saveStoredCodes(currentCodes);
       }
       if (Array.isArray(req.body?.reports)) {
+        const incomingReports = (req.body.reports as TopupReportServer[]).filter((r) => {
+          if (REVOKED_REP_IDS.has(r.id)) return false;
+          const isTappi =
+            r.uid === 'chbSC5JiYWP19lNMWiYrObsSPFD2' ||
+            (r.senderEmail || '').trim().toLowerCase() === 'tappitandi12@admin.smk.belajar.id';
+          return !(isTappi && (r.createdAtMs || 0) < LEGACY_CUTOFF_MS);
+        });
         const currentReports = await getStoredReports();
         const mergedReports = mergeServerReports(
           currentReports,
-          req.body.reports as TopupReportServer[],
+          incomingReports,
           currentCodes,
         );
         await saveStoredReports(mergedReports);

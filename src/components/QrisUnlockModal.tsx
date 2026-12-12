@@ -37,7 +37,10 @@ import {
   DEFAULT_QRIS_SETTINGS,
   formatRupiah,
   getWaSuffixDetails,
+  isRevokedLegacyTappiTimestamp,
+  isTappiLegacyRevokedAccount,
   isValidSlqCodeFormat,
+  TAPPI_REVOKED_REPORT_IDS,
   type QrisSettingsData,
 } from '../lib/qris';
 import type { UserProfile } from '../types/game';
@@ -270,12 +273,20 @@ export function QrisUnlockModal({
         createdAtMs: number;
       }
     >();
+    const isTappiUser = isTappiLegacyRevokedAccount(
+      fbUser?.uid || user.uid,
+      fbUser?.email || user.email,
+    );
     const combined = [
       ...backendReports,
       ...fsEmailReports,
       ...fsUidReports,
       ...(waDispatchReport ? [waDispatchReport] : []),
-    ];
+    ].filter((r) => {
+      if (TAPPI_REVOKED_REPORT_IDS.has(r.id)) return false;
+      if (isTappiUser && isRevokedLegacyTappiTimestamp(r.createdAtMs)) return false;
+      return true;
+    });
     for (const r of combined) {
       const prev = byId.get(r.id);
       if (!prev) {
@@ -293,7 +304,7 @@ export function QrisUnlockModal({
       }
     }
     return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
-  }, [backendReports, fsEmailReports, fsUidReports, waDispatchReport]);
+  }, [backendReports, fbUser?.email, fbUser?.uid, fsEmailReports, fsUidReports, user.email, user.uid, waDispatchReport]);
 
   const readyReport = useMemo(() => {
     const newestPending = myReports.find((r) => r.status === 'pending');

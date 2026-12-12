@@ -51,7 +51,13 @@ import type {
 } from '../babylon/islandScenes';
 import { apiFetch, getActiveToken } from '../lib/api';
 import { auth, db } from '../lib/firebase';
-import { computeWaDispatchKey, isValidSlqCodeFormat } from '../lib/qris';
+import {
+  computeWaDispatchKey,
+  isRevokedLegacyTappiTimestamp,
+  isTappiLegacyRevokedAccount,
+  isValidSlqCodeFormat,
+  TAPPI_REVOKED_REPORT_IDS,
+} from '../lib/qris';
 import type {
   HabitCompletionInfo,
   IslandInfo,
@@ -333,10 +339,22 @@ export function GamePlayView({
         (snap) => {
           if (!active) return;
           const curUser = userRef.current;
-          if (snap.exists() && snap.data()?.premiumLevelUnlocked === true) {
+          const rawData = snap.exists() ? snap.data() : null;
+          const activatedRaw = rawData?.activatedAt;
+          const activatedAtMs =
+            activatedRaw instanceof Timestamp
+              ? activatedRaw.toMillis()
+              : typeof activatedRaw === 'number'
+                ? activatedRaw
+                : 0;
+          const isRevokedLegacy =
+            Boolean(rawData) &&
+            isTappiLegacyRevokedAccount(uid, String(rawData?.email || curUser.email || '')) &&
+            isRevokedLegacyTappiTimestamp(activatedAtMs);
+
+          if (snap.exists() && rawData?.premiumLevelUnlocked === true && !isRevokedLegacy) {
             hadFsUnlockRef.current = true;
-            const data = snap.data();
-            const activatedCode = String(data?.activatedCode || '').trim().toUpperCase();
+            const activatedCode = String(rawData?.activatedCode || '').trim().toUpperCase();
             if (!curUser.premiumUnlocked) {
               onUserUpdated({
                 ...curUser,
@@ -355,7 +373,7 @@ export function GamePlayView({
                 }).catch(() => {});
               }
             }
-          } else if (curUser.premiumUnlocked && (hadFsUnlockRef.current || curUser.id === 0)) {
+          } else if (curUser.premiumUnlocked && (hadFsUnlockRef.current || curUser.id === 0 || isRevokedLegacy)) {
             hadFsUnlockRef.current = false;
             lastToastedCodeRef.current = '';
             setIncomingAdminCode(null);
@@ -399,8 +417,26 @@ export function GamePlayView({
     let unsubEmail = () => {};
     let unsubWa = () => {};
     let activeListener = true;
-    const handleSnap = (docs: Array<{ data: () => Record<string, unknown> }>) => {
-      const sorted = [...docs].sort((a, b) => {
+    const isTappiAccount = isTappiLegacyRevokedAccount(
+      auth.currentUser?.uid || user.uid,
+      auth.currentUser?.email || user.email,
+    );
+    const handleSnap = (docs: Array<{ id?: string; data: () => Record<string, unknown> }>) => {
+      const filtered = docs.filter((d) => {
+        if (d.id && TAPPI_REVOKED_REPORT_IDS.has(d.id)) return false;
+        const raw = d.data();
+        const createdRaw = raw.createdAt;
+        const createdMs =
+          createdRaw instanceof Timestamp ? createdRaw.toMillis() : Number(createdRaw || 0);
+        if (
+          isTappiLegacyRevokedAccount(String(raw.uid || ''), String(raw.senderEmail || '')) &&
+          isRevokedLegacyTappiTimestamp(createdMs)
+        ) {
+          return false;
+        }
+        return true;
+      });
+      const sorted = [...filtered].sort((a, b) => {
         const aRaw = a.data().createdAt;
         const bRaw = b.data().createdAt;
         const aMs = aRaw instanceof Timestamp ? aRaw.toMillis() : Number(aRaw || 0);
@@ -459,6 +495,12 @@ export function GamePlayView({
             (snap) => {
               if (!activeListener || !snap.exists()) return;
               const data = snap.data();
+              const updRaw = data.updatedAt;
+              const updMs = updRaw instanceof Timestamp ? updRaw.toMillis() : Number(updRaw || 0);
+              if (isTappiAccount && isRevokedLegacyTappiTimestamp(updMs)) {
+                setIncomingAdminCode(null);
+                return;
+              }
               const code = String(data.assignedCode || '').trim().toUpperCase();
               if (data.status === 'ready_to_send' && isValidSlqCodeFormat(code)) {
                 setIncomingAdminCode(code);
@@ -497,7 +539,7 @@ export function GamePlayView({
       unsubEmail();
       unsubWa();
     };
-  }, [user.id, user.premiumUnlocked, user.uid]);
+  }, [user.email, user.id, user.premiumUnlocked, user.uid]);
 
   // Real-time verification request notifications for Admin Opa while exploring the 3D world
   useEffect(() => {

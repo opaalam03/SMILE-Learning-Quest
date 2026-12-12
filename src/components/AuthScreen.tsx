@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { getRedirectResult, signInWithPopup, signInWithRedirect, type User as FirebaseUser } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, Timestamp } from 'firebase/firestore';
 import { ArrowLeft, CheckCircle2, Copy, ExternalLink, HelpCircle, KeyRound, Shield, UserCheck } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../lib/api';
 import { auth, db, FIREBASE_PROJECT_ID, googleAuthProvider } from '../lib/firebase';
+import { isRevokedLegacyTappiTimestamp, isTappiLegacyRevokedAccount } from '../lib/qris';
 import type { ClassInfo, SchoolInfo, UserProfile } from '../types/game';
 
 const OWNER_ADMIN_EMAIL = 'opa.alam03@gmail.com';
@@ -41,7 +42,19 @@ async function buildFirebaseFallbackUser(
   try {
     const unlockSnap = await getDoc(doc(db, 'user_unlocks', fbUser.uid));
     if (unlockSnap.exists() && unlockSnap.data()?.premiumLevelUnlocked === true) {
-      premiumUnlocked = true;
+      const activatedRaw = unlockSnap.data()?.activatedAt;
+      const activatedAtMs =
+        activatedRaw instanceof Timestamp
+          ? activatedRaw.toMillis()
+          : typeof activatedRaw === 'number'
+            ? activatedRaw
+            : 0;
+      const revokedLegacy =
+        isTappiLegacyRevokedAccount(fbUser.uid, fbUser.email) &&
+        isRevokedLegacyTappiTimestamp(activatedAtMs);
+      if (!revokedLegacy) {
+        premiumUnlocked = true;
+      }
     }
   } catch {
     // ignore if no unlock doc

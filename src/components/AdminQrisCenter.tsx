@@ -56,6 +56,9 @@ import {
   formatReportTimestamp,
   formatRupiah,
   generatePermanentCode,
+  isRevokedLegacyTappiTimestamp,
+  isTappiLegacyRevokedAccount,
+  TAPPI_REVOKED_REPORT_IDS,
   type QrisSettingsData,
   type TopupCodeRecord,
   type TopupReportRecord,
@@ -214,6 +217,7 @@ export function AdminQrisCenter() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const deletedReportIdsRef = useRef<Set<string>>(new Set());
+  const autoCleanedLegacyRef = useRef<Set<string>>(new Set());
   const codesRef = useRef<TopupCodeRecord[]>([]);
   codesRef.current = codes;
 
@@ -351,7 +355,7 @@ export function AdminQrisCenter() {
     const unsubCodes = onSnapshot(
       query(collection(db, 'topup_codes'), orderBy('createdAt', 'desc'), limit(100)),
       (snap) => {
-        const list: TopupCodeRecord[] = snap.docs.map((d) => {
+        const rawList: TopupCodeRecord[] = snap.docs.map((d) => {
           const raw = d.data();
           return {
             code: String(raw.code || d.id),
@@ -366,6 +370,43 @@ export function AdminQrisCenter() {
             createdAtMs: tsToMs(raw.createdAt),
             updatedAtMs: tsToMs(raw.updatedAt),
           };
+        });
+        const list = rawList.map((c) => {
+          const isLegacyTappiCode =
+            c.status !== 'unused' &&
+            isRevokedLegacyTappiTimestamp(c.updatedAtMs) &&
+            (isTappiLegacyRevokedAccount(c.redeemedByUid, c.redeemedByEmail) ||
+              (c.reportId && TAPPI_REVOKED_REPORT_IDS.has(c.reportId)) ||
+              c.assignedToName.trim().toLowerCase() === 'tappi tandi');
+          if (isLegacyTappiCode) {
+            if (!autoCleanedLegacyRef.current.has(`code:${c.code}`)) {
+              autoCleanedLegacyRef.current.add(`code:${c.code}`);
+              void updateDoc(doc(db, 'topup_codes', c.code), {
+                status: 'unused',
+                assignedToName: '',
+                assignedToWa: '',
+                reportId: '',
+                redeemedByUid: '',
+                redeemedByEmail: '',
+                updatedAt: serverTimestamp(),
+              }).catch(() => {});
+              if (c.assignedToWa) {
+                void computeWaDispatchKey(c.assignedToWa).then((waKey) => {
+                  if (waKey) void deleteDoc(doc(db, 'wa_dispatches', waKey)).catch(() => {});
+                });
+              }
+            }
+            return {
+              ...c,
+              status: 'unused' as const,
+              assignedToName: '',
+              assignedToWa: '',
+              reportId: '',
+              redeemedByUid: '',
+              redeemedByEmail: '',
+            };
+          }
+          return c;
         });
         if (list.length > 0) {
           setCodes((prev) => mergeCodesLists(prev, list));
@@ -414,7 +455,7 @@ export function AdminQrisCenter() {
     const unsubReports = onSnapshot(
       query(collection(db, 'topup_reports'), orderBy('createdAt', 'desc'), limit(100)),
       (snap) => {
-        const list: TopupReportRecord[] = snap.docs.map((d) => {
+        const rawList: TopupReportRecord[] = snap.docs.map((d) => {
           const raw = d.data();
           return {
             id: d.id,
@@ -432,6 +473,26 @@ export function AdminQrisCenter() {
             createdAtMs: tsToMs(raw.createdAt),
             updatedAtMs: tsToMs(raw.updatedAt),
           };
+        });
+        const list = rawList.filter((r) => {
+          const isLegacyTappiRep =
+            TAPPI_REVOKED_REPORT_IDS.has(r.id) ||
+            (isTappiLegacyRevokedAccount(r.uid, r.senderEmail) &&
+              isRevokedLegacyTappiTimestamp(r.createdAtMs));
+          if (isLegacyTappiRep) {
+            deletedReportIdsRef.current.add(r.id);
+            if (!autoCleanedLegacyRef.current.has(`rep:${r.id}`)) {
+              autoCleanedLegacyRef.current.add(`rep:${r.id}`);
+              void deleteDoc(doc(db, 'topup_reports', r.id)).catch(() => {});
+              if (r.waNumber && r.waNumber !== '-') {
+                void computeWaDispatchKey(r.waNumber).then((waKey) => {
+                  if (waKey) void deleteDoc(doc(db, 'wa_dispatches', waKey)).catch(() => {});
+                });
+              }
+            }
+            return false;
+          }
+          return true;
         });
         if (list.length > 0) {
           setReports((prev) =>
@@ -451,7 +512,7 @@ export function AdminQrisCenter() {
     const unsubUnlocks = onSnapshot(
       collection(db, 'user_unlocks'),
       (snap) => {
-        const list = snap.docs
+        const rawList = snap.docs
           .map((d) => {
             const raw = d.data();
             return {
@@ -463,6 +524,38 @@ export function AdminQrisCenter() {
             };
           })
           .sort((a, b) => b.activatedAtMs - a.activatedAtMs);
+        const list = rawList.filter((u) => {
+          const isLegacyTappiUnlock =
+            isTappiLegacyRevokedAccount(u.uid, u.email) &&
+            isRevokedLegacyTappiTimestamp(u.activatedAtMs);
+          if (isLegacyTappiUnlock) {
+            if (!autoCleanedLegacyRef.current.has(`unlock:${u.uid}`)) {
+              autoCleanedLegacyRef.current.add(`unlock:${u.uid}`);
+              void deleteDoc(doc(db, 'user_unlocks', u.uid)).catch(() => {});
+              if (u.activatedCode) {
+                void updateDoc(doc(db, 'topup_codes', u.activatedCode), {
+                  status: 'unused',
+                  assignedToName: '',
+                  assignedToWa: '',
+                  reportId: '',
+                  redeemedByUid: '',
+                  redeemedByEmail: '',
+                  updatedAt: serverTimestamp(),
+                }).catch(() => {});
+              }
+              void apiFetch('/api/admin/qris/revoke-user', {
+                method: 'POST',
+                body: JSON.stringify({
+                  uid: u.uid,
+                  email: u.email,
+                  code: u.activatedCode,
+                }),
+              }).catch(() => {});
+            }
+            return false;
+          }
+          return true;
+        });
         setUnlockedUsers(list);
       },
       (err) => {

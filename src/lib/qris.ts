@@ -219,3 +219,26 @@ export async function compressQrisImageFile(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
+
+export const TAPPI_REVOKE_UID = 'chbSC5JiYWP19lNMWiYrObsSPFD2';
+export const TAPPI_REVOKE_EMAIL = 'tappitandi12@admin.smk.belajar.id';
+export const TAPPI_REVOKE_CUTOFF_MS = 1797084720000;
+export const TAPPI_REVOKED_REPORT_IDS = new Set([
+  'dana_19vr14wb_1797082759603',
+  'dana_qb2qqqg0_1797081748854',
+  'dana_yfj8wdtq_1797080060973',
+  'dana_epu7kyvm_1797080057071',
+  'dana_g0ddel7h_1797080056436',
+  'dana_5zj9oc31_1797079804731',
+]);
+
+export function isTappiLegacyRevokedAccount(uid?: string | null, email?: string | null): boolean {
+  const cleanUid = String(uid || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  return cleanUid === TAPPI_REVOKE_UID || cleanEmail === TAPPI_REVOKE_EMAIL;
+}
+
+export function isRevokedLegacyTappiTimestamp(ms: number): boolean {
+  return !ms || ms < TAPPI_REVOKE_CUTOFF_MS;
+}
+
