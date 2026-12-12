@@ -51,6 +51,7 @@ import type {
 } from '../babylon/islandScenes';
 import { apiFetch, getActiveToken } from '../lib/api';
 import { auth, db } from '../lib/firebase';
+import { computeWaDispatchKey, isValidSlqCodeFormat } from '../lib/qris';
 import type {
   HabitCompletionInfo,
   IslandInfo,
@@ -364,6 +365,8 @@ export function GamePlayView({
     }
     let unsubUid = () => {};
     let unsubEmail = () => {};
+    let unsubWa = () => {};
+    let activeListener = true;
     const handleSnap = (docs: Array<{ data: () => Record<string, unknown> }>) => {
       const readyDoc = docs.find((d) => {
         const raw = d.data();
@@ -397,6 +400,33 @@ export function GamePlayView({
       }
     };
 
+    try {
+      const savedWa = localStorage.getItem(`smile_topup_wa_${String(user.id || user.uid || 'guest')}`) || '';
+      if (savedWa.replace(/\D/g, '').length >= 8) {
+        void computeWaDispatchKey(savedWa).then((waKey) => {
+          if (!activeListener || !waKey) return;
+          unsubWa = onSnapshot(
+            doc(db, 'wa_dispatches', waKey),
+            (snap) => {
+              if (!activeListener || !snap.exists()) return;
+              const data = snap.data();
+              const code = String(data.assignedCode || '').trim().toUpperCase();
+              if (data.status === 'ready_to_send' && isValidSlqCodeFormat(code)) {
+                setIncomingAdminCode(code);
+                if (lastToastedCodeRef.current !== code) {
+                  lastToastedCodeRef.current = code;
+                  setToast(`Kode aktivasi (${code}) dari Admin sudah masuk! Klik "Kode Masuk! Aktifkan" di menu atas.`);
+                }
+              }
+            },
+            () => {},
+          );
+        });
+      }
+    } catch {
+      // ignore localStorage restrictions
+    }
+
     if (auth.currentUser && auth.currentUser.emailVerified) {
       subscribeUser(auth.currentUser.uid, auth.currentUser.email);
     }
@@ -410,11 +440,13 @@ export function GamePlayView({
     });
 
     return () => {
+      activeListener = false;
       unsubAuth();
       unsubUid();
       unsubEmail();
+      unsubWa();
     };
-  }, [user.premiumUnlocked]);
+  }, [user.id, user.premiumUnlocked, user.uid]);
 
   const markStationCompleted = useCallback(
     (stationKind: string, playChime = true) => {
@@ -2579,6 +2611,7 @@ export function GamePlayView({
         <QrisUnlockModal
           user={user}
           targetIslandLabel={qrisTargetLabel}
+          prefillCode={incomingAdminCode || undefined}
           onClose={() => {
             setShowQrisModal(false);
             setPendingShortcutSlug(null);

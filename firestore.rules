@@ -19,7 +19,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedEmail() && (
-        request.auth.token.email == 'opa.alam03@gmail.com' ||
+        request.auth.token.email.lower() == 'opa.alam03@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -174,18 +174,42 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(codeId);
     }
 
+    function isValidWaDispatch(data) {
+      return data.keys().hasAll(['assignedCode', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['assignedCode', 'status', 'updatedAt']) &&
+        data.assignedCode is string && data.assignedCode.size() >= 8 && data.assignedCode.size() <= 32 &&
+        data.status in ['ready_to_send', 'active'] &&
+        data.updatedAt == request.time;
+    }
+
     match /topup_reports/{reportId} {
       allow get: if isValidId(reportId) && (
         isAdmin() ||
         (isSignedIn() && resource.data.uid == request.auth.uid) ||
-        (isVerifiedEmail() && resource.data.senderEmail == request.auth.token.email)
+        (isVerifiedEmail() && (
+          resource.data.senderEmail == request.auth.token.email ||
+          resource.data.senderEmail == request.auth.token.email.lower()
+        ))
       );
       allow list: if isAdmin() ||
         (isSignedIn() && resource.data.uid == request.auth.uid) ||
-        (isVerifiedEmail() && resource.data.senderEmail == request.auth.token.email);
+        (isVerifiedEmail() && (
+          resource.data.senderEmail == request.auth.token.email ||
+          resource.data.senderEmail == request.auth.token.email.lower()
+        ));
       allow create: if isVerifiedEmail() && isValidId(reportId) && isValidTopupReportCreate(request.resource.data);
       allow update: if isAdmin() && isValidId(reportId) && isValidTopupReportAdminUpdate(request.resource.data);
       allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    match /wa_dispatches/{waKey} {
+      allow get: if isValidId(waKey) && waKey.matches('^[a-f0-9]{64}$');
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+        isValidId(waKey) &&
+        waKey.matches('^[a-f0-9]{64}$') &&
+        isValidWaDispatch(request.resource.data);
+      allow delete: if isAdmin() && isValidId(waKey);
     }
 
     match /user_unlocks/{userId} {

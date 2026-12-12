@@ -237,6 +237,27 @@
         }
       },
       "required": ["email", "role", "createdAt"]
+    },
+    "WaDispatch": {
+      "title": "WaDispatch",
+      "description": "Saluran pengiriman kode aktivasi otomatis berbasis hash SHA-256 nomor WA pembeli (tanpa PII).",
+      "type": "object",
+      "properties": {
+        "assignedCode": {
+          "type": "string",
+          "description": "Kode aktivasi SML-XXX-XXX-XXX yang dikirim Admin."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ready_to_send", "active"],
+          "description": "Status pengiriman kode."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["assignedCode", "status", "updatedAt"]
     }
   },
   "auth": {
@@ -272,6 +293,12 @@
         "$ref": "#/entities/AdminRecord"
       },
       "description": "Daftar UID Administrator tambahan."
+    },
+    "/wa_dispatches/{waKey}": {
+      "schema": {
+        "$ref": "#/entities/WaDispatch"
+      },
+      "description": "Saluran sinkronisasi kode aktivasi otomatis tanpa PII berbasis hash SHA-256 WA."
     }
   }
 }

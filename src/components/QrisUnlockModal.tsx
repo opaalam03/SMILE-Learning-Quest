@@ -33,6 +33,7 @@ import {
   buildAdminProofMessage,
   buildWhatsAppLink,
   computeUniqueNominal,
+  computeWaDispatchKey,
   DEFAULT_QRIS_SETTINGS,
   formatRupiah,
   getWaSuffixDetails,
@@ -44,6 +45,7 @@ import type { UserProfile } from '../types/game';
 interface QrisUnlockModalProps {
   user: UserProfile;
   targetIslandLabel?: string;
+  prefillCode?: string;
   onClose: () => void;
   onUnlocked: (updatedUser: UserProfile) => void;
 }
@@ -171,15 +173,31 @@ function VerifiedAccessCard({
 export function QrisUnlockModal({
   user,
   targetIslandLabel,
+  prefillCode,
   onClose,
   onUnlocked,
 }: QrisUnlockModalProps) {
+  const storageSuffix = String(user.id || user.uid || 'guest');
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(() => auth.currentUser);
   const [settings, setSettings] = useState<QrisSettingsData>(DEFAULT_QRIS_SETTINGS);
-  const [senderName, setSenderName] = useState(user.displayName || '');
-  const [waNumber, setWaNumber] = useState('');
+  const [senderName, setSenderName] = useState(() => {
+    try {
+      return localStorage.getItem(`smile_topup_name_${storageSuffix}`) || user.displayName || '';
+    } catch {
+      return user.displayName || '';
+    }
+  });
+  const [waNumber, setWaNumber] = useState(() => {
+    try {
+      return localStorage.getItem(`smile_topup_wa_${storageSuffix}`) || '';
+    } catch {
+      return '';
+    }
+  });
   const [note, setNote] = useState('');
-  const [activationCode, setActivationCode] = useState('');
+  const [activationCode, setActivationCode] = useState(() =>
+    prefillCode && isValidSlqCodeFormat(prefillCode) ? prefillCode.trim().toUpperCase() : '',
+  );
   const [activatedCode, setActivatedCode] = useState('');
   const [reportSubmitted, setReportSubmitted] = useState(false);
   const [fsUidReports, setFsUidReports] = useState<
@@ -200,6 +218,13 @@ export function QrisUnlockModal({
       createdAtMs: number;
     }>
   >([]);
+  const [waDispatchReport, setWaDispatchReport] = useState<{
+    id: string;
+    uniqueNominal: number;
+    status: string;
+    assignedCode: string;
+    createdAtMs: number;
+  } | null>(null);
   const [backendReports, setBackendReports] = useState<
     Array<{
       id: string;
@@ -216,6 +241,21 @@ export function QrisUnlockModal({
   const lastAutoFilledCodeRef = useRef<string>('');
   const activationCodeRef = useRef<string>('');
   activationCodeRef.current = activationCode;
+  const waNumberRef = useRef<string>(waNumber);
+  waNumberRef.current = waNumber;
+
+  useEffect(() => {
+    try {
+      if (waNumber.trim()) {
+        localStorage.setItem(`smile_topup_wa_${storageSuffix}`, waNumber);
+      }
+      if (senderName.trim()) {
+        localStorage.setItem(`smile_topup_name_${storageSuffix}`, senderName);
+      }
+    } catch {
+      // ignore localStorage restrictions
+    }
+  }, [senderName, storageSuffix, waNumber]);
 
   const myReports = useMemo(() => {
     const rank = (st: string) =>
@@ -230,7 +270,13 @@ export function QrisUnlockModal({
         createdAtMs: number;
       }
     >();
-    for (const r of [...backendReports, ...fsEmailReports, ...fsUidReports]) {
+    const combined = [
+      ...backendReports,
+      ...fsEmailReports,
+      ...fsUidReports,
+      ...(waDispatchReport ? [waDispatchReport] : []),
+    ];
+    for (const r of combined) {
       const prev = byId.get(r.id);
       if (!prev) {
         byId.set(r.id, r);
@@ -247,7 +293,7 @@ export function QrisUnlockModal({
       }
     }
     return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
-  }, [backendReports, fsEmailReports, fsUidReports]);
+  }, [backendReports, fsEmailReports, fsUidReports, waDispatchReport]);
 
   const readyReport = useMemo(
     () =>
@@ -257,20 +303,26 @@ export function QrisUnlockModal({
     [myReports],
   );
 
-  useEffect(() => {
-    if (!readyReport || user.premiumUnlocked) return;
-    const nextCode = readyReport.assignedCode.trim().toUpperCase();
-    const cur = activationCodeRef.current.trim().toUpperCase();
-    if (!cur || cur === lastAutoFilledCodeRef.current) {
-      if (cur !== nextCode) {
-        setActivationCode(nextCode);
-        setStatusMsg(
-          `Kode aktivasi ${nextCode} dari Admin sudah otomatis muncul di kotak kode di bawah! Klik "Aktifkan Pintas Level 2–10 Sekarang" untuk membuka semua level.`,
-        );
-      }
-      lastAutoFilledCodeRef.current = nextCode;
+  const incomingReadyCode = useMemo(() => {
+    if (readyReport?.assignedCode) {
+      return readyReport.assignedCode.trim().toUpperCase();
     }
-  }, [readyReport, user.premiumUnlocked]);
+    if (prefillCode && isValidSlqCodeFormat(prefillCode)) {
+      return prefillCode.trim().toUpperCase();
+    }
+    return '';
+  }, [prefillCode, readyReport]);
+
+  useEffect(() => {
+    if (!incomingReadyCode || user.premiumUnlocked) return;
+    if (lastAutoFilledCodeRef.current !== incomingReadyCode) {
+      lastAutoFilledCodeRef.current = incomingReadyCode;
+      setActivationCode(incomingReadyCode);
+      setStatusMsg(
+        `Kode aktivasi ${incomingReadyCode} dari Admin sudah otomatis muncul di kotak kode di bawah! Klik "Aktifkan Pintas Level 2–10 Sekarang" untuk membuka semua level.`,
+      );
+    }
+  }, [incomingReadyCode, user.premiumUnlocked]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -335,7 +387,70 @@ export function QrisUnlockModal({
   }, [fbUser, user.premiumUnlocked]);
 
   useEffect(() => {
+    // Real-time WA dispatch channel (works across devices even before Google link!)
+    let activeWa = true;
+    let unsubWa = () => {};
+    if (!user.premiumUnlocked && waNumber.replace(/\D/g, '').length >= 8) {
+      void computeWaDispatchKey(waNumber).then((waKey) => {
+        if (!activeWa || !waKey) return;
+        unsubWa = onSnapshot(
+          doc(db, 'wa_dispatches', waKey),
+          async (snap) => {
+            if (!activeWa || !snap.exists()) {
+              setWaDispatchReport(null);
+              return;
+            }
+            const data = snap.data();
+            const code = String(data.assignedCode || '').trim().toUpperCase();
+            const status = String(data.status || 'ready_to_send');
+            if (status !== 'ready_to_send' || !isValidSlqCodeFormat(code)) {
+              setWaDispatchReport(null);
+              return;
+            }
+            // Verify code hasn't been redeemed already if Google user is signed in
+            if (auth.currentUser?.emailVerified) {
+              try {
+                const codeSnap = await getDoc(doc(db, 'topup_codes', code));
+                if (codeSnap.exists() && codeSnap.data()?.status === 'active') {
+                  setWaDispatchReport(null);
+                  return;
+                }
+              } catch {
+                // ignore optional check
+              }
+            }
+            if (!activeWa) return;
+            setWaDispatchReport({
+              id: `wa_${waKey.slice(0, 10)}`,
+              uniqueNominal: computeUniqueNominal(settings.nominalAmount, waNumber),
+              status: 'ready_to_send',
+              assignedCode: code,
+              createdAtMs:
+                data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : Date.now(),
+            });
+          },
+          () => {},
+        );
+      });
+    } else {
+      setWaDispatchReport(null);
+    }
+
+    return () => {
+      activeWa = false;
+      unsubWa();
+    };
+  }, [settings.nominalAmount, user.premiumUnlocked, waNumber]);
+
+  useEffect(() => {
     let active = true;
+    const buildPublicEndpoint = () => {
+      const wa = waNumberRef.current.trim();
+      return wa.replace(/\D/g, '').length >= 8
+        ? `/api/qris/public?wa=${encodeURIComponent(wa)}`
+        : '/api/qris/public';
+    };
+
     const loadQris = async () => {
       // 1. Always read public merchant QRIS settings directly from Firestore (works for ALL accounts)
       try {
@@ -381,7 +496,7 @@ export function QrisUnlockModal({
               assignedCode: string;
               createdAtMs: number;
             }>;
-          }>('/api/qris/public');
+          }>(buildPublicEndpoint());
           if (!active) return;
           if (res.settings) {
             setSettings((prev) => ({
@@ -410,7 +525,7 @@ export function QrisUnlockModal({
     };
     void loadQris();
 
-    // Poll backend mirror every 4s while awaiting Admin approval (supports Username/Password users too)
+    // Poll backend mirror every 3s while awaiting Admin approval (supports Username/Password users too)
     let intervalId: number | undefined;
     if (!user.premiumUnlocked && typeof window !== 'undefined') {
       intervalId = window.setInterval(async () => {
@@ -423,7 +538,7 @@ export function QrisUnlockModal({
               assignedCode: string;
               createdAtMs: number;
             }>;
-          }>('/api/qris/public');
+          }>(buildPublicEndpoint());
           if (active && Array.isArray(res.myReports) && res.myReports.length > 0) {
             setBackendReports(res.myReports);
             setReportSubmitted(true);
@@ -431,7 +546,7 @@ export function QrisUnlockModal({
         } catch {
           // Ignore optional backend polling error
         }
-      }, 4000);
+      }, 3000);
     }
 
     return () => {
@@ -1018,14 +1133,14 @@ export function QrisUnlockModal({
               <form
                 onSubmit={handleRedeemCode}
                 className={`rounded-2xl border-2 p-4 sm:p-5 space-y-3 transition-colors ${
-                  readyReport
+                  incomingReadyCode
                     ? 'border-emerald-400 bg-emerald-50/70'
                     : 'border-amber-300 bg-amber-50/60'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="inline-flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-                    <KeyRound className={`h-4 w-4 ${readyReport ? 'text-emerald-600' : 'text-amber-600'}`} />
+                    <KeyRound className={`h-4 w-4 ${incomingReadyCode ? 'text-emerald-600' : 'text-amber-600'}`} />
                     <span>3. Kode Aktivasi Permanen dari Admin</span>
                   </div>
                   <button
@@ -1042,11 +1157,11 @@ export function QrisUnlockModal({
                   </button>
                 </div>
 
-                {readyReport && (
+                {incomingReadyCode && (
                   <div className="flex items-center gap-2 rounded-xl border border-emerald-300 bg-white px-3.5 py-2 text-xs font-extrabold text-emerald-800">
                     <Sparkles className="h-4 w-4 text-emerald-600 shrink-0" />
                     <span>
-                      Kode dari Admin ({readyReport.assignedCode}) sudah masuk otomatis ke kotak di bawah! Tinggal klik tombol aktifkan sekarang.
+                      Kode dari Admin ({incomingReadyCode}) sudah masuk otomatis ke kotak di bawah! Tinggal klik tombol aktifkan sekarang.
                     </span>
                   </div>
                 )}
@@ -1058,7 +1173,7 @@ export function QrisUnlockModal({
                     value={activationCode}
                     onChange={(e) => setActivationCode(e.target.value.toUpperCase())}
                     className={`flex-1 rounded-xl border px-4 py-2.5 text-xs sm:text-sm font-extrabold tracking-widest text-slate-900 font-mono-tabular uppercase bg-white ${
-                      readyReport && activationCode.trim().toUpperCase() === readyReport.assignedCode
+                      incomingReadyCode && activationCode.trim().toUpperCase() === incomingReadyCode
                         ? 'border-emerald-500 ring-2 ring-emerald-200'
                         : 'border-slate-300'
                     }`}
@@ -1067,7 +1182,7 @@ export function QrisUnlockModal({
                     type="submit"
                     disabled={busy || activationCode.trim().length < 12}
                     className={`inline-flex items-center justify-center gap-2 rounded-xl px-6 py-2.5 text-xs font-extrabold disabled:opacity-60 cursor-pointer ${
-                      readyReport
+                      incomingReadyCode
                         ? 'bg-emerald-600 text-white hover:bg-emerald-700'
                         : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
                     }`}

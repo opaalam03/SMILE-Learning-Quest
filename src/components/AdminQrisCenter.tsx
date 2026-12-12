@@ -29,6 +29,7 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  Send,
   ShieldCheck,
   Trash2,
   Upload,
@@ -47,6 +48,7 @@ import {
   buildBuyerCodeMessage,
   buildWhatsAppLink,
   compressQrisImageFile,
+  computeWaDispatchKey,
   DEFAULT_QRIS_SETTINGS,
   formatReportTimestamp,
   formatRupiah,
@@ -188,6 +190,7 @@ export function AdminQrisCenter() {
   const [quickBuyerWa, setQuickBuyerWa] = useState<string>('');
   const [quickBuyerEmail, setQuickBuyerEmail] = useState<string>('');
   const [quickNote, setQuickNote] = useState<string>('');
+  const [selectedTargetReportId, setSelectedTargetReportId] = useState<string>('auto');
 
   // Table filter
   const [reportTab, setReportTab] = useState<'pending' | 'done'>('pending');
@@ -354,8 +357,21 @@ export function AdminQrisCenter() {
         });
         if (list.length > 0) {
           setCodes((prev) => mergeCodesLists(prev, list));
-          const activeCodeSet = new Set(list.filter((c) => c.status === 'active').map((c) => c.code));
+          const activeCodeList = list.filter((c) => c.status === 'active');
+          const activeCodeSet = new Set(activeCodeList.map((c) => c.code));
           if (activeCodeSet.size > 0) {
+            for (const ac of activeCodeList) {
+              if (ac.assignedToWa && ac.assignedToWa !== '-') {
+                void computeWaDispatchKey(ac.assignedToWa).then((waKey) => {
+                  if (!waKey) return;
+                  void updateDoc(doc(db, 'wa_dispatches', waKey), {
+                    assignedCode: ac.code,
+                    status: 'active',
+                    updatedAt: serverTimestamp(),
+                  }).catch(() => {});
+                });
+              }
+            }
             setReports((prev) => {
               let changed = false;
               const next = prev.map((rep) => {
@@ -611,7 +627,7 @@ export function AdminQrisCenter() {
           }
           await batch.commit();
           savedFirestore = true;
-          setCodes((prev) => [...created, ...prev]);
+          setCodes((prev) => mergeCodesLists(prev, created));
         } catch (fsErr) {
           console.warn('Firestore generate codes error:', fsErr);
         }
@@ -623,7 +639,7 @@ export function AdminQrisCenter() {
         if (savedFirestore && created.length > 0) {
           await apiFetch('/api/admin/qris/sync-mirror', {
             method: 'POST',
-            body: JSON.stringify({ codes: [...created, ...codes] }),
+            body: JSON.stringify({ codes: mergeCodesLists(codesRef.current, created) }),
           });
           savedBackend = true;
         } else {
@@ -635,7 +651,7 @@ export function AdminQrisCenter() {
             method: 'POST',
             body: JSON.stringify({ count, nominal, label }),
           });
-          setCodes(res.codes);
+          setCodes((prev) => mergeCodesLists(prev, res.codes || []));
           created = res.created;
           serverMsg = res.message || '';
           savedBackend = true;
@@ -658,6 +674,10 @@ export function AdminQrisCenter() {
     }
   };
 
+  const pendingReports = useMemo(
+    () => reports.filter((r) => r.status === 'pending'),
+    [reports],
+  );
   const unusedCodes = useMemo(() => codes.filter((c) => c.status === 'unused'), [codes]);
   const activeCodes = useMemo(() => codes.filter((c) => c.status === 'active'), [codes]);
   const sentOrUsedCodes = useMemo(
@@ -669,9 +689,44 @@ export function AdminQrisCenter() {
     [unusedCodes],
   );
 
+  const resolvedQuickTarget = useMemo(() => {
+    const cleanEmail = quickBuyerEmail.trim().toLowerCase();
+    const cleanWaDigits = quickBuyerWa.replace(/\D/g, '');
+    const cleanName = quickBuyerName.trim().toLowerCase();
+
+    if (selectedTargetReportId === 'manual') {
+      return null;
+    }
+    if (selectedTargetReportId !== 'auto') {
+      const explicit = pendingReports.find((r) => r.id === selectedTargetReportId);
+      if (explicit) return explicit;
+    }
+    if (cleanEmail || cleanWaDigits.length >= 6 || cleanName.length >= 3) {
+      const byInput = pendingReports.find((r) => {
+        if (cleanEmail && (r.senderEmail || '').trim().toLowerCase() === cleanEmail) {
+          return true;
+        }
+        if (cleanWaDigits.length >= 6) {
+          const repDigits = (r.waNumber || '').replace(/\D/g, '');
+          const tailLen = Math.min(8, cleanWaDigits.length);
+          if (repDigits.length >= tailLen && repDigits.slice(-tailLen) === cleanWaDigits.slice(-tailLen)) {
+            return true;
+          }
+        }
+        if (!cleanEmail && cleanWaDigits.length < 6 && cleanName.length >= 3) {
+          return (r.senderName || '').trim().toLowerCase().includes(cleanName);
+        }
+        return false;
+      });
+      if (byInput) return byInput;
+      return null;
+    }
+    return pendingReports[0] || null;
+  }, [pendingReports, quickBuyerEmail, quickBuyerName, quickBuyerWa, selectedTargetReportId]);
+
   const handleQuickApproveAndWa = async (
     overrideCode?: string,
-    mode: 'wa' | 'copy_mark' = 'wa',
+    mode: 'wa' | 'direct' | 'copy_mark' = 'wa',
   ) => {
     const cleanEmailInput = quickBuyerEmail.trim().toLowerCase().slice(0, 128);
     const cleanWaDigits = quickBuyerWa.replace(/\D/g, '');
@@ -687,17 +742,23 @@ export function AdminQrisCenter() {
       }
     }
 
-    const matchedPending = reports.find((r) => {
-      if (r.status !== 'pending') return false;
-      if (cleanEmailInput && (r.senderEmail || '').trim().toLowerCase() === cleanEmailInput) {
-        return true;
-      }
-      if (cleanWaDigits.length >= 8) {
-        const repDigits = (r.waNumber || '').replace(/\D/g, '');
-        return repDigits.length >= 8 && repDigits.slice(-8) === cleanWaDigits.slice(-8);
-      }
-      return false;
-    });
+    const cleanNameInput = quickBuyerName.trim().toLowerCase();
+    const matchedPending =
+      resolvedQuickTarget ||
+      pendingReports.find((r) => {
+        if (cleanEmailInput && (r.senderEmail || '').trim().toLowerCase() === cleanEmailInput) {
+          return true;
+        }
+        if (cleanWaDigits.length >= 6) {
+          const repDigits = (r.waNumber || '').replace(/\D/g, '');
+          const tailLen = Math.min(8, cleanWaDigits.length);
+          return repDigits.length >= tailLen && repDigits.slice(-tailLen) === cleanWaDigits.slice(-tailLen);
+        }
+        if (!cleanEmailInput && cleanWaDigits.length < 6 && cleanNameInput.length >= 3) {
+          return (r.senderName || '').trim().toLowerCase().includes(cleanNameInput);
+        }
+        return false;
+      });
 
     if (matchedPending) {
       await handleApproveReportAndWa(matchedPending, targetCode, mode === 'wa');
@@ -705,6 +766,14 @@ export function AdminQrisCenter() {
       setQuickBuyerWa('');
       setQuickBuyerEmail('');
       setQuickNote('');
+      setSelectedTargetReportId('auto');
+      return;
+    }
+
+    if (mode === 'direct' && !cleanEmailInput && cleanWaDigits.length < 8) {
+      setErrorMsg(
+        'Untuk mengirim langsung ke akun pengguna tanpa laporan masuk, isi No. WA (minimal 8 digit) atau Email Google pembeli terlebih dahulu.',
+      );
       return;
     }
 
@@ -742,6 +811,7 @@ export function AdminQrisCenter() {
         try {
           const codeRef = doc(db, 'topup_codes', assignedCode);
           const codeSnap = await getDoc(codeRef);
+          const waKey = buyerWa ? await computeWaDispatchKey(buyerWa) : '';
           const batch = writeBatch(db);
           if (codeSnap.exists()) {
             batch.update(codeRef, {
@@ -784,11 +854,18 @@ export function AdminQrisCenter() {
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          if (waKey) {
+            batch.set(doc(db, 'wa_dispatches', waKey), {
+              assignedCode,
+              status: 'ready_to_send',
+              updatedAt: serverTimestamp(),
+            });
+          }
           await batch.commit();
           await updateDoc(reportRef, {
             status: 'ready_to_send',
             assignedCode,
-            waSent: true,
+            waSent: mode === 'wa',
             updatedAt: serverTimestamp(),
           });
           savedFirestore = true;
@@ -797,6 +874,7 @@ export function AdminQrisCenter() {
         }
       }
 
+      let savedBackend = false;
       try {
         const res = await apiFetch<{
           assignedCode: string;
@@ -821,6 +899,7 @@ export function AdminQrisCenter() {
             mergeReportsLists(prev, res.reports || [], res.codes || codesRef.current, deletedReportIdsRef.current),
           );
         }
+        savedBackend = true;
       } catch {
         // Optional server mirror; Firestore handles source of truth
       }
@@ -846,6 +925,12 @@ export function AdminQrisCenter() {
         setReports((prev) => [newReport, ...prev.filter((r) => r.id !== newReport.id)]);
       }
 
+      if (!savedFirestore && !savedBackend) {
+        setErrorMsg(
+          'Kode belum tersimpan ke Firebase! Klik "Hubungkan Google Admin" di kanan atas terlebih dahulu agar kode dapat masuk ke akun pengguna.',
+        );
+      }
+
       if (mode === 'wa') {
         const targetPhone = buyerWa || settings.masterWaNumber;
         const waMsg = buildBuyerCodeMessage({
@@ -864,13 +949,18 @@ export function AdminQrisCenter() {
       setQuickBuyerWa('');
       setQuickBuyerEmail('');
       setQuickNote('');
-      setStatusMsg(
-        mode === 'copy_mark'
-          ? `Kode ${assignedCode} disalin & dipindahkan ke daftar Sudah Dikirim / Terpakai. Kode baru muncul otomatis!`
-          : cleanEmailInput
-            ? `Kode ${assignedCode} disetujui, otomatis dikirim ke akun ${cleanEmailInput}, dan siap dikirim via WhatsApp!`
-            : `Kode ${assignedCode} dipindahkan ke riwayat terkirim dan disiapkan untuk dikirim via WhatsApp!`,
-      );
+      if (savedFirestore || savedBackend) {
+        const destLabel = cleanEmailInput || (buyerWa ? `WA ${buyerWa}` : '');
+        setStatusMsg(
+          mode === 'copy_mark'
+            ? destLabel
+              ? `Kode ${assignedCode} disalin & otomatis dikirim ke akun ${destLabel}. Kode baru siap di kotak!`
+              : `Kode ${assignedCode} disalin & dipindahkan ke riwayat terkirim.`
+            : destLabel
+              ? `Kode ${assignedCode} disetujui & otomatis masuk ke kotak kode milik ${destLabel}!`
+              : `Kode ${assignedCode} dipindahkan ke riwayat terkirim dan disiapkan untuk WhatsApp.`,
+        );
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menyetujui kode manual.');
     } finally {
@@ -896,6 +986,7 @@ export function AdminQrisCenter() {
         try {
           const codeRef = doc(db, 'topup_codes', chosenCode);
           const reportRef = doc(db, 'topup_reports', rep.id);
+          const waKey = rep.waNumber ? await computeWaDispatchKey(rep.waNumber) : '';
           const [codeSnap, reportSnap] = await Promise.all([
             getDoc(codeRef),
             getDoc(reportRef),
@@ -926,11 +1017,18 @@ export function AdminQrisCenter() {
               updatedAt: serverTimestamp(),
             });
           }
+          if (waKey) {
+            batch.set(doc(db, 'wa_dispatches', waKey), {
+              assignedCode: chosenCode,
+              status: 'ready_to_send',
+              updatedAt: serverTimestamp(),
+            });
+          }
           if (reportSnap.exists()) {
             batch.update(reportRef, {
               status: 'ready_to_send',
               assignedCode: chosenCode,
-              waSent: true,
+              waSent: openWa,
               updatedAt: serverTimestamp(),
             });
             await batch.commit();
@@ -939,7 +1037,7 @@ export function AdminQrisCenter() {
             batch.set(reportRef, {
               uid: fbUser.uid,
               senderName: rep.senderName.slice(0, 60) || 'Pemain',
-              senderEmail: (rep.senderEmail || '').slice(0, 128),
+              senderEmail: (rep.senderEmail || '').trim().toLowerCase().slice(0, 128),
               studentSlot: (rep.studentSlot || 'Pemain').slice(0, 40) || 'Pemain',
               waNumber: rep.waNumber.trim().length >= 6 ? rep.waNumber.trim().slice(0, 30) : '000000',
               ...(rep.note ? { note: rep.note.slice(0, 160) } : {}),
@@ -955,7 +1053,7 @@ export function AdminQrisCenter() {
             await updateDoc(reportRef, {
               status: 'ready_to_send',
               assignedCode: chosenCode,
-              waSent: true,
+              waSent: openWa,
               updatedAt: serverTimestamp(),
             });
           }
@@ -985,7 +1083,7 @@ export function AdminQrisCenter() {
                     ...item,
                     status: 'ready_to_send',
                     assignedCode: chosenCode,
-                    waSent: true,
+                    waSent: openWa,
                     updatedAtMs: approvedMs,
                   }
                 : item,
@@ -1007,7 +1105,7 @@ export function AdminQrisCenter() {
           method: 'POST',
           body: JSON.stringify({
             code: chosenCode,
-            waSent: true,
+            waSent: openWa,
           }),
         });
         if (!savedFirestore) {
@@ -1023,12 +1121,14 @@ export function AdminQrisCenter() {
       }
 
       if (!savedFirestore && !savedBackend) {
-        setStatusMsg(
-          `Membuka WhatsApp pembeli dengan kode ${chosenCode}. Hubungkan "Google Admin" terlebih dahulu agar kode ini tersimpan di Firebase dan bisa diaktivasi oleh pemain!`,
+        setErrorMsg(
+          `Kode ${chosenCode} belum tersimpan ke Firebase! Klik "Hubungkan Google Admin" terlebih dahulu agar kode otomatis masuk ke kotak pengguna.`,
         );
       } else {
         setStatusMsg(
-          `Laporan ${rep.senderName} disetujui! Kode ${chosenCode} siap dikirim ke ${rep.waNumber}.`,
+          openWa
+            ? `Laporan ${rep.senderName} disetujui! Kode ${chosenCode} otomatis masuk ke kotak kode pengguna & siap dikirim ke WA ${rep.waNumber}.`
+            : `Kode ${chosenCode} berhasil dikirim langsung ke kotak kode akun ${rep.senderName} (${rep.waNumber})!`,
         );
       }
 
@@ -1499,6 +1599,36 @@ export function AdminQrisCenter() {
               </span>
             </div>
 
+            {pendingReports.length > 0 && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-3 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-extrabold text-blue-950">
+                    Target Otomatis ke Akun Pelapor ({pendingReports.length} menunggu):
+                  </label>
+                  {resolvedQuickTarget && (
+                    <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">
+                      Otomatis masuk kotak kode: {resolvedQuickTarget.senderName}
+                    </span>
+                  )}
+                </div>
+                <select
+                  value={selectedTargetReportId}
+                  onChange={(e) => setSelectedTargetReportId(e.target.value)}
+                  className="w-full rounded-lg border border-blue-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                >
+                  <option value="auto">
+                    Otomatis Pelapor Terbaru: {pendingReports[0].senderName} ({pendingReports[0].waNumber} · {formatRupiah(pendingReports[0].uniqueNominal || pendingReports[0].baseNominal)})
+                  </option>
+                  {pendingReports.slice(1).map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.senderName} · WA {r.waNumber} · {formatRupiah(r.uniqueNominal || r.baseNominal)}
+                    </option>
+                  ))}
+                  <option value="manual">Input Pembeli Baru Manual (Isi Form di Bawah)</option>
+                </select>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3.5 py-2.5">
               <div>
                 <div className="text-[10px] font-bold uppercase text-slate-400">
@@ -1549,34 +1679,42 @@ export function AdminQrisCenter() {
               />
             </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleQuickApproveAndWa(nextReadyCode, 'direct')}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-700 px-3 py-2.5 text-xs font-extrabold text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+              >
+                <Send className="h-3.5 w-3.5 shrink-0" />
+                <span>Kirim Langsung ke Akun</span>
+              </button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleQuickApproveAndWa(nextReadyCode, 'wa')}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
               >
-                <MessageCircle className="h-4 w-4 shrink-0" />
-                <span>Kirim ke WA &amp; Munculkan Kode Baru</span>
+                <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>Kirim ke WA &amp; Kode Baru</span>
               </button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleQuickApproveAndWa(nextReadyCode, 'copy_mark')}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-800 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-800 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
               >
                 {copiedCode === nextReadyCode ? (
-                  <Check className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                 ) : (
-                  <Copy className="h-4 w-4 text-slate-600 shrink-0" />
+                  <Copy className="h-3.5 w-3.5 text-slate-600 shrink-0" />
                 )}
                 <span>Salin &amp; Tandai Terkirim</span>
               </button>
             </div>
 
             <p className="text-[11px] text-slate-500 leading-snug">
-              Setelah diklik, kode di atas langsung dipindahkan ke riwayat terkirim agar tidak
-              pernah terkirim dua kali, lalu kode baru muncul otomatis di sini.
+              Klik <strong>Kirim Langsung ke Akun</strong> agar kode otomatis muncul di kotak kode pengguna tanpa perlu WA, atau klik <strong>Kirim ke WA</strong> untuk mengirim sekaligus membuka WhatsApp.
             </p>
           </div>
 
@@ -1632,8 +1770,18 @@ export function AdminQrisCenter() {
                         <button
                           type="button"
                           disabled={busy}
+                          onClick={() => void handleQuickApproveAndWa(c.code, 'direct')}
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+                          title="Kirim otomatis ke kotak kode akun pengguna"
+                        >
+                          <Send className="h-3 w-3" />
+                          <span>Ke Akun</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
                           onClick={() => void handleQuickApproveAndWa(c.code, 'wa')}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
                         >
                           <MessageCircle className="h-3.5 w-3.5" />
                           <span>Kirim WA</span>
@@ -1932,20 +2080,31 @@ export function AdminQrisCenter() {
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => void handleApproveReportAndWa(rep)}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                              onClick={() => void handleApproveReportAndWa(rep, undefined, false)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer whitespace-nowrap"
                             >
-                              <MessageCircle className="h-3.5 w-3.5" />
-                              <span>Setujui &amp; Kirim WA</span>
+                              <Send className="h-3.5 w-3.5" />
+                              <span>Kirim Kode ke Akun</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteReport(rep.id)}
-                              className="inline-flex items-center justify-center rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50 cursor-pointer"
-                              title="Hapus laporan"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleApproveReportAndWa(rep, undefined, true)}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                              >
+                                <MessageCircle className="h-3.5 w-3.5" />
+                                <span>Setujui &amp; Kirim WA</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteReport(rep.id)}
+                                className="inline-flex items-center justify-center rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50 cursor-pointer"
+                                title="Hapus laporan"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </div>
                         ) : rep.status === 'active' ? (
                           <span className="text-[11px] font-bold text-emerald-700">

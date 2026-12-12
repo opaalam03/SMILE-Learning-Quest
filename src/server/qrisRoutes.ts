@@ -44,6 +44,7 @@ interface TopupCodeServer {
 interface TopupReportServer {
   id: string;
   uid: string;
+  altUid?: string;
   senderName: string;
   senderEmail: string;
   studentSlot: string;
@@ -56,6 +57,14 @@ interface TopupReportServer {
   waSent: boolean;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+function normalizeWaServer(raw: string): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  if (digits.startsWith('8')) return `62${digits}`;
+  return digits;
 }
 
 const DEFAULT_QRIS_SETTINGS: QrisSettingsServer = {
@@ -266,6 +275,7 @@ export function registerQrisRoutes(app: Express) {
       let activatedAt = '';
 
       const authHeader = req.headers.authorization;
+      const queryWaNorm = normalizeWaServer(String(req.query?.wa || ''));
       let myReports: Array<{
         id: string;
         uniqueNominal: number;
@@ -275,47 +285,73 @@ export function registerQrisRoutes(app: Express) {
       }> = [];
       let latestReadyCode = '';
 
+      let authUser: Awaited<ReturnType<typeof import('./auth.ts')['authenticateToken']>> = null;
       if (authHeader && authHeader.startsWith('Bearer ')) {
         const { authenticateToken } = await import('./auth.ts');
-        const authUser = await authenticateToken(authHeader.slice(7).trim()).catch(() => null);
-        if (authUser) {
-          premiumUnlocked = authUser.premiumUnlocked;
-          if (authUser.premiumUnlocked) {
-            const codes = await getStoredCodes();
-            const foundCode = codes.find(
-              (c) => c.status === 'active' && c.redeemedByUid === authUser.uid,
-            );
-            if (foundCode) {
-              activatedCode = foundCode.code;
-              activatedAt = foundCode.updatedAtMs
-                ? new Date(foundCode.updatedAtMs).toISOString()
-                : '';
-            }
-          } else {
-            const allReports = await getStoredReports();
-            const normalizedEmail = (authUser.email || '').trim().toLowerCase();
-            myReports = allReports
-              .filter(
-                (r) =>
-                  r.uid === authUser.uid ||
-                  (normalizedEmail &&
-                    !normalizedEmail.endsWith('@smilelearningquest.local') &&
-                    (r.senderEmail || '').trim().toLowerCase() === normalizedEmail),
-              )
-              .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
-              .slice(0, 5)
-              .map((r) => ({
-                id: r.id,
-                uniqueNominal: r.uniqueNominal || r.baseNominal || 30000,
-                status: r.status,
-                assignedCode: r.assignedCode || '',
-                createdAtMs: r.createdAtMs || Date.now(),
-              }));
-            const ready = myReports.find((r) => r.status === 'ready_to_send' && r.assignedCode);
-            if (ready) {
-              latestReadyCode = ready.assignedCode;
-            }
+        authUser = await authenticateToken(authHeader.slice(7).trim()).catch(() => null);
+      }
+
+      if (authUser) {
+        premiumUnlocked = authUser.premiumUnlocked;
+        if (authUser.premiumUnlocked) {
+          const codes = await getStoredCodes();
+          const foundCode = codes.find(
+            (c) => c.status === 'active' && c.redeemedByUid === authUser.uid,
+          );
+          if (foundCode) {
+            activatedCode = foundCode.code;
+            activatedAt = foundCode.updatedAtMs
+              ? new Date(foundCode.updatedAtMs).toISOString()
+              : '';
           }
+        } else {
+          const allReports = await getStoredReports();
+          const normalizedEmail = (authUser.email || '').trim().toLowerCase();
+          myReports = allReports
+            .filter((r) => {
+              if (r.uid === authUser.uid || (r.altUid && r.altUid === authUser.uid)) return true;
+              if (
+                normalizedEmail &&
+                !normalizedEmail.endsWith('@smilelearningquest.local') &&
+                (r.senderEmail || '').trim().toLowerCase() === normalizedEmail
+              ) {
+                return true;
+              }
+              if (queryWaNorm.length >= 8 && normalizeWaServer(r.waNumber) === queryWaNorm) {
+                return true;
+              }
+              return false;
+            })
+            .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+            .slice(0, 5)
+            .map((r) => ({
+              id: r.id,
+              uniqueNominal: r.uniqueNominal || r.baseNominal || 30000,
+              status: r.status,
+              assignedCode: r.assignedCode || '',
+              createdAtMs: r.createdAtMs || Date.now(),
+            }));
+          const ready = myReports.find((r) => r.status === 'ready_to_send' && r.assignedCode);
+          if (ready) {
+            latestReadyCode = ready.assignedCode;
+          }
+        }
+      } else if (queryWaNorm.length >= 8) {
+        const allReports = await getStoredReports();
+        myReports = allReports
+          .filter((r) => normalizeWaServer(r.waNumber) === queryWaNorm)
+          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+          .slice(0, 3)
+          .map((r) => ({
+            id: r.id,
+            uniqueNominal: r.uniqueNominal || r.baseNominal || 30000,
+            status: r.status,
+            assignedCode: r.assignedCode || '',
+            createdAtMs: r.createdAtMs || Date.now(),
+          }));
+        const ready = myReports.find((r) => r.status === 'ready_to_send' && r.assignedCode);
+        if (ready) {
+          latestReadyCode = ready.assignedCode;
         }
       }
 
@@ -362,6 +398,7 @@ export function registerQrisRoutes(app: Express) {
       const record: TopupReportServer = {
         id: reportId,
         uid: effectiveUid,
+        ...(authUser.uid && authUser.uid !== effectiveUid ? { altUid: authUser.uid } : {}),
         senderName,
         senderEmail,
         studentSlot,

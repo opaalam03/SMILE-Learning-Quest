@@ -80,6 +80,20 @@ export function normalizeWaNumber(raw: string): string {
   return digits;
 }
 
+export async function computeWaDispatchKey(waRaw: string): Promise<string> {
+  const normalized = normalizeWaNumber(waRaw);
+  if (normalized.length < 8 || typeof crypto === 'undefined' || !crypto.subtle) {
+    return '';
+  }
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`smile_wa:${normalized}`),
+  );
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export function getWaSuffixDetails(waRaw: string): {
   hasEnoughDigits: boolean;
   suffixNumber: number;
