@@ -192,7 +192,13 @@ export function GamePlayView({
       }
     }
     const tab = ARCHIPELAGO_TABS.find((t) => t.slug === startSlug);
-    if (startSlug !== 'english-island' && tab && tab.minLevel >= 4 && !user.premiumUnlocked) {
+    if (
+      startSlug !== 'english-island' &&
+      tab &&
+      tab.minLevel >= 4 &&
+      !user.premiumUnlocked &&
+      user.role !== 'admin'
+    ) {
       return 'smile-central';
     }
     return startSlug;
@@ -207,6 +213,7 @@ export function GamePlayView({
   // Multiplayer WebSocket state
   const wsRef = useRef<WebSocket | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
+  const [wsMyUserId, setWsMyUserId] = useState<number | null>(null);
   const [roomId, setRoomId] = useState('smile-central-1');
   const [maxPlayers, setMaxPlayers] = useState(20);
   const maxPlayersRef = useRef(20);
@@ -782,18 +789,28 @@ export function GamePlayView({
     }
   }, [user.xp, user.level]);
 
-  // Refresh live capacity counts whenever Island Picker opens
+  // Refresh live capacity counts on mount, periodically, and when Island/Party panels open
+  const refreshRoomCounts = useCallback(() => {
+    fetch('/api/multiplayer/rooms')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { maxPlayers?: number; islandCounts?: Record<string, number> } | null) => {
+        if (data?.islandCounts) setIslandCounts(data.islandCounts);
+        if (data?.maxPlayers) setMaxPlayers(data.maxPlayers);
+      })
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
-    if (activePanel === 'islands') {
-      fetch('/api/multiplayer/rooms')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: { maxPlayers?: number; islandCounts?: Record<string, number> } | null) => {
-          if (data?.islandCounts) setIslandCounts(data.islandCounts);
-          if (data?.maxPlayers) setMaxPlayers(data.maxPlayers);
-        })
-        .catch(() => {});
+    refreshRoomCounts();
+    const timer = setInterval(refreshRoomCounts, 12000);
+    return () => clearInterval(timer);
+  }, [refreshRoomCounts]);
+
+  useEffect(() => {
+    if (activePanel === 'islands' || activePanel === 'party') {
+      refreshRoomCounts();
     }
-  }, [activePanel]);
+  }, [activePanel, refreshRoomCounts]);
 
   // WebSocket Multiplayer Connection with Reconnection
   useEffect(() => {
@@ -827,8 +844,9 @@ export function GamePlayView({
       }
       const token = await getActiveToken(forceTokenRefresh);
       if (!token || closedByUnmount) return;
+      const handshakeIsland = islandSlugRef.current;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}&island=${encodeURIComponent(islandSlugRef.current)}`;
+      const url = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}&island=${encodeURIComponent(handshakeIsland)}`;
       const ws = new WebSocket(url);
       wsRef.current = ws;
 
@@ -837,6 +855,10 @@ export function GamePlayView({
         failedAttempts = 0;
         authFailureCount = 0;
         setWsConnected(true);
+        // If player switched island while socket was still connecting, sync room immediately
+        if (islandSlugRef.current !== handshakeIsland) {
+          ws.send(JSON.stringify({ type: 'room:switch', islandSlug: islandSlugRef.current }));
+        }
       };
 
       ws.onmessage = (ev) => {
@@ -845,6 +867,16 @@ export function GamePlayView({
           if (msg.type === 'room:state') {
             setRoomId(String(msg.roomId || 'smile-central-1'));
             setMaxPlayers(Number(msg.maxPlayers || 20));
+            if (typeof msg.myUserId === 'number' && msg.myUserId > 0) {
+              setWsMyUserId(msg.myUserId);
+              if (userRef.current.id === 0) {
+                void apiFetch<{ user: UserProfile }>('/api/me')
+                  .then((me) => {
+                    if (me?.user) onUserUpdated(me.user);
+                  })
+                  .catch(() => {});
+              }
+            }
             setRemotePlayers((msg.players as RoomPlayer[]) || []);
             setParty((msg.party as PartyState | null) ?? null);
             if (msg.islandCounts && typeof msg.islandCounts === 'object') {
@@ -947,6 +979,12 @@ export function GamePlayView({
       ws.onclose = (ev) => {
         setWsConnected(false);
         if (!closedByUnmount) {
+          if (ev.code === 4000) {
+            showToast(
+              'Akun ini sedang dibuka di tab/perangkat lain. Gunakan akun berbeda untuk bermain multiplayer bersama.',
+            );
+            return;
+          }
           if (ev.code === 4001) {
             authFailureCount += 1;
             if (authFailureCount >= 2) {
@@ -1013,6 +1051,7 @@ export function GamePlayView({
     (targetSlug: string) => {
       if (targetSlug === 'english-island') return true;
       if (targetSlug === 'smile-central') return true;
+      if (user.role === 'admin') return true;
       if (user.premiumUnlocked) return true;
       if (targetSlug === user.currentIsland) return true;
 
@@ -1022,6 +1061,10 @@ export function GamePlayView({
       }
 
       const targetMinLevel = tab?.minLevel ?? 1;
+      if (user.level >= targetMinLevel) {
+        return true;
+      }
+
       const progIdx = PROGRESSION_TABS.findIndex((t) => t.slug === targetSlug);
       if (progIdx <= 0) return true;
 
@@ -1034,7 +1077,7 @@ export function GamePlayView({
       }
       return true;
     },
-    [getIslandTargetStatus, user.currentIsland, user.premiumUnlocked],
+    [getIslandTargetStatus, user.currentIsland, user.level, user.premiumUnlocked, user.role],
   );
 
   const openShortcutOrTopUpChoice = useCallback(
@@ -1468,11 +1511,20 @@ export function GamePlayView({
   const currentIslandName =
     islands.find((i) => i.slug === islandSlug)?.name ||
     (isEnglishIsland ? 'KAMPUNG INGGRIS ISLAND' : 'SMILE CENTRAL');
+  const effectiveMyUserId = wsMyUserId && wsMyUserId > 0 ? wsMyUserId : user.id;
   const playerCount = Math.max(1, remotePlayers.length);
+  const activeOtherIslands = ARCHIPELAGO_TABS.filter(
+    (t) => t.slug !== islandSlug && (islandCounts[t.slug] ?? 0) > 0,
+  ).map((t) => ({
+    slug: t.slug,
+    label: t.label,
+    count: islandCounts[t.slug] ?? 0,
+    unlocked: isIslandUnlocked(t.slug),
+  }));
   const top3RoomPlayers = (() => {
     const byId = new Map<number, { userId: number; characterName: string; xp: number; level: number }>();
     for (const p of remotePlayers) {
-      const isMe = p.userId === user.id;
+      const isMe = p.userId === effectiveMyUserId;
       byId.set(p.userId, {
         userId: p.userId,
         characterName: isMe ? user.avatarConfig?.characterName || user.displayName : p.characterName,
@@ -1480,9 +1532,9 @@ export function GamePlayView({
         level: isMe ? user.level : p.level,
       });
     }
-    if (!byId.has(user.id)) {
-      byId.set(user.id, {
-        userId: user.id,
+    if (!byId.has(effectiveMyUserId)) {
+      byId.set(effectiveMyUserId, {
+        userId: effectiveMyUserId,
         characterName: user.avatarConfig?.characterName || user.displayName,
         xp: user.xp,
         level: user.level,
@@ -1553,7 +1605,7 @@ export function GamePlayView({
       {/* 3D World */}
       <BabylonWorldCanvas
         islandSlug={islandSlug}
-        myUserId={user.id}
+        myUserId={effectiveMyUserId}
         myAvatar={user.avatarConfig}
         myName={user.avatarConfig?.characterName || user.displayName}
         myLevel={user.level}
@@ -1596,7 +1648,7 @@ export function GamePlayView({
           isEnglishIsland={isEnglishIsland}
           hidden={hudMenuOpen}
           remotePlayers={remotePlayers}
-          myUserId={user.id}
+          myUserId={effectiveMyUserId}
         />
       )}
 
@@ -2301,7 +2353,7 @@ export function GamePlayView({
                 <Trophy className="h-2.5 w-2.5 text-amber-300" />
               </div>
               {top3RoomPlayers.map((p, idx) => {
-                const isMe = p.userId === user.id;
+                const isMe = p.userId === effectiveMyUserId;
                 const rankBadge =
                   idx === 0
                     ? 'text-yellow-300'
@@ -2332,6 +2384,21 @@ export function GamePlayView({
                 <div className="text-[9px] text-slate-300 text-right tabular-nums">
                   +{playerCount - 3} {isEnglishIsland ? 'more players here' : 'pemain lainnya di level ini'}
                 </div>
+              )}
+              {activeOtherIslands.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => switchIsland(activeOtherIslands[0].slug)}
+                  className="mt-1 flex w-full items-center justify-between gap-1 rounded-md border border-cyan-400/35 bg-cyan-500/15 px-1.5 py-1 text-[9px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                  title="Klik untuk pindah ke level yang sedang ada pemain aktif"
+                >
+                  <span className="truncate">
+                    Online: {activeOtherIslands[0].label}
+                  </span>
+                  <span className="shrink-0 tabular-nums text-cyan-100">
+                    {activeOtherIslands[0].count}/{maxPlayers} →
+                  </span>
+                </button>
               )}
             </div>
           )}
@@ -3363,7 +3430,7 @@ export function GamePlayView({
                   <div
                     key={p.userId}
                     className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
-                      p.userId === user.id
+                      p.userId === effectiveMyUserId
                         ? 'border-blue-300 bg-blue-50 font-bold'
                         : 'border-slate-200 bg-white'
                     }`}
@@ -3372,7 +3439,7 @@ export function GamePlayView({
                       <span className="font-black text-amber-600 tabular-nums">#{idx + 1}</span>
                       <span className="truncate">
                         {p.characterName}
-                        {p.userId === user.id ? ' (Kamu)' : ''}
+                        {p.userId === effectiveMyUserId ? ' (Kamu)' : ''}
                       </span>
                     </span>
                     <span className="text-blue-700 font-mono-tabular font-bold shrink-0">
@@ -3385,6 +3452,43 @@ export function GamePlayView({
                 <p className="mt-2 text-[11px] text-slate-500 text-right tabular-nums">
                   +{playerCount - 3} pemain lainnya sedang aktif di level ini
                 </p>
+              )}
+
+              {activeOtherIslands.length > 0 && (
+                <div className="mt-4 border-t border-slate-100 pt-3 space-y-2">
+                  <div className="text-xs font-bold text-slate-700">
+                    Pemain Aktif di Level Lain
+                  </div>
+                  <div className="space-y-1.5">
+                    {activeOtherIslands.map((item) => (
+                      <div
+                        key={item.slug}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-cyan-200 bg-cyan-50/70 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 truncate">{item.label}</div>
+                          <div className="text-[11px] font-semibold text-cyan-800 tabular-nums">
+                            {item.count}/{maxPlayers} Pemain Aktif
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActivePanel(null);
+                            switchIsland(item.slug);
+                          }}
+                          className={`shrink-0 rounded-lg px-3 py-1.5 text-[11px] font-bold cursor-pointer ${
+                            item.unlocked
+                              ? 'bg-cyan-700 text-white hover:bg-cyan-800'
+                              : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                          }`}
+                        >
+                          {item.unlocked ? 'Gabung Level' : 'Buka Level'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
           </div>

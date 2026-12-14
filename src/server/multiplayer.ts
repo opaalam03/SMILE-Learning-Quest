@@ -312,6 +312,7 @@ export class SmileQuestMultiplayerServer {
           type: 'room:state',
           roomId: session.roomId,
           islandSlug: session.islandSlug,
+          myUserId: session.userId,
           maxPlayers: MAX_PLAYERS_PER_ROOM,
           players,
           party,

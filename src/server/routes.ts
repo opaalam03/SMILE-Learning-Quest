@@ -950,7 +950,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         'bonus-galaxy-festival',
       ]);
       const rawSlug = String(req.body?.currentIsland || authUser.currentIsland || 'smile-central');
-      if (premiumIslands.has(rawSlug) && !authUser.premiumUnlocked) {
+      if (premiumIslands.has(rawSlug) && !authUser.premiumUnlocked && authUser.role !== 'admin') {
         return res.status(403).json({
           error: 'Level 4 sampai Level 10 memerlukan aktivasi Top-Up QRIS terlebih dahulu.',
         });

@@ -123,6 +123,9 @@ export function BabylonWorldCanvas({
   const myLevelRef = useRef<number>(myLevel);
   myLevelRef.current = myLevel;
 
+  const myUserIdRef = useRef<number>(myUserId);
+  myUserIdRef.current = myUserId;
+
   const remotePlayersRef = useRef<RoomPlayer[]>(remotePlayers);
   remotePlayersRef.current = remotePlayers;
 
@@ -542,7 +545,7 @@ export function BabylonWorldCanvas({
       // Sync remote players
       const activeRemoteIds = new Set<number>();
       for (const rp of remotePlayersRef.current) {
-        if (rp.userId === myUserId) continue;
+        if (rp.userId === myUserIdRef.current) continue;
         activeRemoteIds.add(rp.userId);
         let entry = remoteMap.get(rp.userId);
         if (!entry) {
@@ -926,7 +929,7 @@ export function BabylonWorldCanvas({
       scene.dispose();
       engine.dispose();
     };
-  }, [islandSlug, myUserId]);
+  }, [islandSlug]);
 
   const updateDpadFromPointer = (clientX: number, clientY: number) => {
     if (!dpadOriginRef.current) return;
