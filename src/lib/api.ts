@@ -4,19 +4,28 @@ let memoryToken: string | null = null;
 let tokenType: 'classroom' | 'firebase' | null = null;
 
 export function setAuthToken(token: string | null, type: 'classroom' | 'firebase' | null = null) {
-  memoryToken = token;
+  const cleaned = typeof token === 'string' ? token.trim() : '';
+  if (!cleaned || cleaned === 'null' || cleaned === 'undefined') {
+    memoryToken = null;
+    tokenType = null;
+    return;
+  }
+  memoryToken = cleaned;
   tokenType = type;
 }
 
-export async function getActiveToken(): Promise<string | null> {
+export async function getActiveToken(forceRefresh = false): Promise<string | null> {
   if (tokenType === 'firebase' && auth.currentUser) {
     try {
-      const fresh = await auth.currentUser.getIdToken();
-      memoryToken = fresh;
-      return fresh;
+      const fresh = await auth.currentUser.getIdToken(forceRefresh);
+      if (fresh && fresh.split('.').length === 3) {
+        memoryToken = fresh;
+        return fresh;
+      }
     } catch {
-      return memoryToken;
+      // fall through to cached token if still valid JWT
     }
+    return memoryToken && memoryToken.split('.').length === 3 ? memoryToken : null;
   }
   return memoryToken;
 }

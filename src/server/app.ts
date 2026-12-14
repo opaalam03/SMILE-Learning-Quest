@@ -4,8 +4,14 @@ import type { SmileQuestMultiplayerServer } from './multiplayer.ts';
 import { registerRoutes } from './routes.ts';
 
 const SERVERLESS_MP_FALLBACK = {
+  isRealtime: false,
   getActiveStats() {
-    return { totalOnline: 0, roomCount: 0, islandCounts: {} as Record<string, number> };
+    return {
+      totalOnline: 0,
+      roomCount: 0,
+      maxPlayers: 20,
+      islandCounts: {} as Record<string, number>,
+    };
   },
   syncPlayerProfile(
     _userId: number,
@@ -13,6 +19,7 @@ const SERVERLESS_MP_FALLBACK = {
       characterName?: string;
       avatarConfig?: AvatarConfig;
       level?: number;
+      xp?: number;
       gradeLevel?: number;
     },
   ) {

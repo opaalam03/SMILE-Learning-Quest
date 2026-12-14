@@ -19,6 +19,7 @@ export interface RoomPlayer {
   characterName: string;
   gradeLevel: number;
   level: number;
+  xp: number;
   avatarConfig: AvatarConfig | null;
   islandSlug: string;
   roomId: string;
@@ -30,6 +31,12 @@ export interface RoomPlayer {
   partyCode: string | null;
 }
 
+export interface RoomSuggestion {
+  islandSlug: string;
+  count: number;
+  maxPlayers: number;
+}
+
 interface ClientSession {
   ws: WebSocket;
   userId: number;
@@ -37,9 +44,27 @@ interface ClientSession {
   islandSlug: string;
 }
 
-const MAX_PLAYERS_PER_ROOM = 20;
+export const MAX_PLAYERS_PER_ROOM = 20;
+
+const ALL_ISLAND_SLUGS = [
+  'smile-central',
+  'english-island',
+  'literacy-island',
+  'numeracy-island',
+  'hots-island',
+  'life-skill-island',
+  'harmony-island',
+  'master-island',
+  'innovation-island',
+  'summit-island',
+  'bonus-sky-arena',
+  'bonus-galaxy-festival',
+] as const;
+
+const ALLOWED_ISLAND_SET = new Set<string>(ALL_ISLAND_SLUGS);
 
 export class SmileQuestMultiplayerServer {
+  public readonly isRealtime = true;
   private wss: WebSocketServer;
   private rooms = new Map<string, Map<number, RoomPlayer>>();
   private clientsByUserId = new Map<number, ClientSession>();
@@ -61,7 +86,7 @@ export class SmileQuestMultiplayerServer {
     this.wss.on('connection', async (ws, request) => {
       const url = new URL(request.url || '/ws', 'http://localhost');
       const token = url.searchParams.get('token') || '';
-      const initialIsland = this.sanitizeIsland(url.searchParams.get('island') || 'smile-central');
+      const requestedIsland = this.sanitizeIsland(url.searchParams.get('island') || 'smile-central');
 
       const user = await authenticateToken(token);
       if (!user) {
@@ -81,15 +106,38 @@ export class SmileQuestMultiplayerServer {
         }
       }
 
-      const roomId = this.assignRoom(initialIsland);
-      const spawnPos = this.getSpawnForIsland(initialIsland);
+      let activeIsland = requestedIsland;
+      let redirectedFromFull = false;
+
+      if (this.isIslandFull(requestedIsland)) {
+        const suggestions = this.getAvailableSuggestions(requestedIsland);
+        if (suggestions.length === 0) {
+          ws.send(
+            JSON.stringify({
+              type: 'room:full',
+              requestedIsland,
+              redirectIsland: null,
+              maxPlayers: MAX_PLAYERS_PER_ROOM,
+              suggestions: [],
+            }),
+          );
+          ws.close(4002, 'All levels full');
+          return;
+        }
+        activeIsland = suggestions[0].islandSlug;
+        redirectedFromFull = true;
+      }
+
+      const roomId = this.getRoomIdForIsland(activeIsland);
+      const spawnPos = this.getSpawnForIsland(activeIsland);
       const player: RoomPlayer = {
         userId: user.id,
         characterName: user.avatarConfig?.characterName || user.displayName,
         gradeLevel: user.gradeLevel,
         level: user.level,
+        xp: user.xp ?? 0,
         avatarConfig: user.avatarConfig ?? null,
-        islandSlug: initialIsland,
+        islandSlug: activeIsland,
         roomId,
         x: spawnPos.x,
         y: spawnPos.y,
@@ -99,7 +147,7 @@ export class SmileQuestMultiplayerServer {
         partyCode: null,
       };
 
-      const session: ClientSession = { ws, userId: user.id, roomId, islandSlug: initialIsland };
+      const session: ClientSession = { ws, userId: user.id, roomId, islandSlug: activeIsland };
       this.clientsByUserId.set(user.id, session);
       this.getOrCreateRoom(roomId).set(user.id, player);
 
@@ -109,6 +157,19 @@ export class SmileQuestMultiplayerServer {
         { type: 'player:joined', player },
         user.id,
       );
+      this.broadcastRoomCounts();
+
+      if (redirectedFromFull && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'room:full',
+            requestedIsland,
+            redirectIsland: activeIsland,
+            maxPlayers: MAX_PLAYERS_PER_ROOM,
+            suggestions: this.getAvailableSuggestions(requestedIsland),
+          }),
+        );
+      }
 
       ws.on('message', (raw) => {
         try {
@@ -124,6 +185,7 @@ export class SmileQuestMultiplayerServer {
         if (active && active.ws === ws) {
           this.removePlayerFromRoom(user.id);
           this.clientsByUserId.delete(user.id);
+          this.broadcastRoomCounts();
         }
       });
     });
@@ -131,6 +193,9 @@ export class SmileQuestMultiplayerServer {
 
   public getActiveStats() {
     const islandCounts: Record<string, number> = {};
+    for (const slug of ALL_ISLAND_SLUGS) {
+      islandCounts[slug] = 0;
+    }
     for (const room of this.rooms.values()) {
       for (const p of room.values()) {
         islandCounts[p.islandSlug] = (islandCounts[p.islandSlug] || 0) + 1;
@@ -139,13 +204,14 @@ export class SmileQuestMultiplayerServer {
     return {
       totalOnline: this.clientsByUserId.size,
       roomCount: this.rooms.size,
+      maxPlayers: MAX_PLAYERS_PER_ROOM,
       islandCounts,
     };
   }
 
   public syncPlayerProfile(
     userId: number,
-    patch: Partial<Pick<RoomPlayer, 'characterName' | 'level' | 'avatarConfig' | 'gradeLevel'>>,
+    patch: Partial<Pick<RoomPlayer, 'characterName' | 'level' | 'xp' | 'avatarConfig' | 'gradeLevel'>>,
   ) {
     const session = this.clientsByUserId.get(userId);
     if (!session) return;
@@ -157,21 +223,7 @@ export class SmileQuestMultiplayerServer {
   }
 
   private sanitizeIsland(slug: string): string {
-    const allowed = new Set([
-      'smile-central',
-      'literacy-island',
-      'numeracy-island',
-      'english-island',
-      'hots-island',
-      'life-skill-island',
-      'harmony-island',
-      'master-island',
-      'innovation-island',
-      'summit-island',
-      'bonus-sky-arena',
-      'bonus-galaxy-festival',
-    ]);
-    return allowed.has(slug) ? slug : 'smile-central';
+    return ALLOWED_ISLAND_SET.has(slug) ? slug : 'smile-central';
   }
 
   private getSpawnForIsland(slug: string) {
@@ -182,6 +234,29 @@ export class SmileQuestMultiplayerServer {
     return { x: jitter(), y: 0.5, z: 10 + jitter() };
   }
 
+  private getRoomIdForIsland(islandSlug: string): string {
+    return `${islandSlug}-1`;
+  }
+
+  private getIslandPlayerCount(islandSlug: string): number {
+    return this.rooms.get(this.getRoomIdForIsland(islandSlug))?.size ?? 0;
+  }
+
+  private isIslandFull(islandSlug: string): boolean {
+    return this.getIslandPlayerCount(islandSlug) >= MAX_PLAYERS_PER_ROOM;
+  }
+
+  private getAvailableSuggestions(excludeSlug: string): RoomSuggestion[] {
+    return ALL_ISLAND_SLUGS.filter((slug) => slug !== excludeSlug)
+      .map((slug) => ({
+        islandSlug: slug,
+        count: this.getIslandPlayerCount(slug),
+        maxPlayers: MAX_PLAYERS_PER_ROOM,
+      }))
+      .filter((item) => item.count < MAX_PLAYERS_PER_ROOM)
+      .sort((a, b) => a.count - b.count);
+  }
+
   private getOrCreateRoom(roomId: string): Map<number, RoomPlayer> {
     let room = this.rooms.get(roomId);
     if (!room) {
@@ -189,18 +264,6 @@ export class SmileQuestMultiplayerServer {
       this.rooms.set(roomId, room);
     }
     return room;
-  }
-
-  private assignRoom(islandSlug: string): string {
-    let index = 1;
-    while (true) {
-      const candidate = `${islandSlug}-${index}`;
-      const room = this.rooms.get(candidate);
-      if (!room || room.size < MAX_PLAYERS_PER_ROOM) {
-        return candidate;
-      }
-      index += 1;
-    }
   }
 
   private removePlayerFromRoom(userId: number) {
@@ -221,12 +284,28 @@ export class SmileQuestMultiplayerServer {
     }
   }
 
+  private broadcastRoomCounts() {
+    const stats = this.getActiveStats();
+    const serialized = JSON.stringify({
+      type: 'room:counts',
+      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      islandCounts: stats.islandCounts,
+      totalOnline: stats.totalOnline,
+    });
+    for (const s of this.clientsByUserId.values()) {
+      if (s.ws.readyState === WebSocket.OPEN) {
+        s.ws.send(serialized);
+      }
+    }
+  }
+
   private sendFullRoomState(session: ClientSession) {
     const room = this.rooms.get(session.roomId);
     if (!room) return;
     const players = Array.from(room.values());
     const me = room.get(session.userId);
     const party = me?.partyCode ? this.parties.get(me.partyCode) ?? null : null;
+    const stats = this.getActiveStats();
     if (session.ws.readyState === WebSocket.OPEN) {
       session.ws.send(
         JSON.stringify({
@@ -236,6 +315,7 @@ export class SmileQuestMultiplayerServer {
           maxPlayers: MAX_PLAYERS_PER_ROOM,
           players,
           party,
+          islandCounts: stats.islandCounts,
         }),
       );
     }
@@ -283,10 +363,10 @@ export class SmileQuestMultiplayerServer {
       const ry = Number(msg.ry);
       if ([x, y, z, ry].some((v) => !Number.isFinite(v))) return;
 
-      // Clamp world boundaries server-side
-      player.x = Math.max(-65, Math.min(65, x));
-      player.y = Math.max(-2, Math.min(25, y));
-      player.z = Math.max(-65, Math.min(65, z));
+      // Clamp world boundaries server-side across full Circle / Square / Diamond islands & piers
+      player.x = Math.max(-124, Math.min(124, x));
+      player.y = Math.max(-3, Math.min(45, y));
+      player.z = Math.max(-124, Math.min(124, z));
       player.ry = ry;
       const anim = msg.animState;
       player.animState =
@@ -308,6 +388,24 @@ export class SmileQuestMultiplayerServer {
       return;
     }
 
+    if (type === 'player:sync_stats') {
+      const nextXp = Number(msg.xp);
+      const nextLevel = Number(msg.level);
+      let changed = false;
+      if (Number.isFinite(nextXp) && nextXp >= 0 && nextXp !== player.xp) {
+        player.xp = Math.round(nextXp);
+        changed = true;
+      }
+      if (Number.isFinite(nextLevel) && nextLevel >= 1 && nextLevel <= 10 && nextLevel !== player.level) {
+        player.level = Math.round(nextLevel);
+        changed = true;
+      }
+      if (changed) {
+        this.broadcastToRoom(session.roomId, { type: 'player:updated', player });
+      }
+      return;
+    }
+
     if (type === 'player:emote') {
       const emote = typeof msg.emote === 'string' ? msg.emote : '';
       if (!ALLOWED_EMOTES.has(emote)) return;
@@ -324,8 +422,24 @@ export class SmileQuestMultiplayerServer {
     if (type === 'room:switch') {
       const nextIsland = this.sanitizeIsland(String(msg.islandSlug || 'smile-central'));
       if (nextIsland === session.islandSlug) return;
+
+      if (this.isIslandFull(nextIsland)) {
+        if (session.ws.readyState === WebSocket.OPEN) {
+          session.ws.send(
+            JSON.stringify({
+              type: 'room:full',
+              requestedIsland: nextIsland,
+              redirectIsland: null,
+              maxPlayers: MAX_PLAYERS_PER_ROOM,
+              suggestions: this.getAvailableSuggestions(nextIsland),
+            }),
+          );
+        }
+        return;
+      }
+
       this.removePlayerFromRoom(session.userId);
-      const nextRoomId = this.assignRoom(nextIsland);
+      const nextRoomId = this.getRoomIdForIsland(nextIsland);
       const spawn = this.getSpawnForIsland(nextIsland);
       session.islandSlug = nextIsland;
       session.roomId = nextRoomId;
@@ -340,6 +454,7 @@ export class SmileQuestMultiplayerServer {
       this.getOrCreateRoom(nextRoomId).set(player.userId, player);
       this.sendFullRoomState(session);
       this.broadcastToRoom(nextRoomId, { type: 'player:joined', player }, player.userId);
+      this.broadcastRoomCounts();
       return;
     }
 

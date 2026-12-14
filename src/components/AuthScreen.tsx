@@ -61,6 +61,13 @@ async function buildFirebaseFallbackUser(
   }
 
   const cleanName = (overrideDisplayName?.trim() || fbUser.displayName || email.split('@')[0] || 'Petualang').slice(0, 40);
+  let savedIsland = 'smile-central';
+  try {
+    const rawSaved = localStorage.getItem(`smile_last_island_${fbUser.uid}`);
+    if (rawSaved) savedIsland = rawSaved;
+  } catch {
+    // ignore storage errors
+  }
   return {
     id: 0,
     uid: fbUser.uid,
@@ -72,7 +79,7 @@ async function buildFirebaseFallbackUser(
     classId: null,
     gradeLevel,
     religion: 'Islam',
-    currentIsland: 'smile-central',
+    currentIsland: savedIsland,
     avatarConfig: {
       gender: 'male',
       hairStyle: 'short',

@@ -142,10 +142,13 @@ export function AdminDashboard({ user, onBackToGame }: AdminDashboardProps) {
       setStats(res.stats);
       if (res.schools[0]) setNewClassSchoolId(res.schools[0].id);
     } catch (e: unknown) {
-      if (user.id === 0) {
-        setMsg('Mode Langsung Firebase Aktif — Pusat Top-Up QRIS, Kode Acak & Laporan Real-Time Firestore siap digunakan.');
+      const errMsg = e instanceof Error ? e.message : '';
+      if (user.id === 0 || errMsg.includes('Database server belum terhubung') || errMsg.includes('DATABASE_URL')) {
+        setMsg(
+          'Mode Langsung Firebase Aktif — Pusat Top-Up QRIS, Kode Acak & Notifikasi Verifikasi Real-Time siap dipakai. (Opsional: isi DATABASE_URL PostgreSQL di Vercel Environment Variables jika ingin mengaktifkan daftar siswa, sekolah, & leaderboard global).',
+        );
       } else {
-        setErr(e instanceof Error ? e.message : 'Gagal memuat Dashboard Administrator.');
+        setErr(errMsg || 'Gagal memuat Dashboard Administrator.');
       }
     }
   }, [user.id]);

@@ -42,6 +42,16 @@ export interface VehicleActor {
   originPos: Vector3;
 }
 
+export type IslandShape = 'circle' | 'square' | 'diamond';
+
+export interface PolylineActorPath {
+  pts: [number, number][];
+  cumLens: number[];
+  totalLen: number;
+  speed: number;
+  offsetDist: number;
+}
+
 export interface MovingWorldActor {
   node: TransformNode;
   centerX: number;
@@ -50,6 +60,7 @@ export interface MovingWorldActor {
   radiusZ: number;
   angularSpeed: number;
   phase: number;
+  polylinePath?: PolylineActorPath;
   baseY?: number;
   bobAmp?: number;
   bobSpeed?: number;
@@ -97,7 +108,8 @@ export interface InteractiveHotspot {
     | 'pmr'
     | 'pramuka'
     | 'lighthouse'
-    | 'education_office';
+    | 'education_office'
+    | 'study_house';
   label: string;
   sublabel: string;
   position: Vector3;
@@ -110,6 +122,14 @@ export interface InteractiveHotspot {
   trashCategory?: 'Organik' | 'Anorganik' | 'Kertas';
   autoOpenOnEnter?: boolean;
   mesh?: TransformNode | Mesh;
+}
+
+export interface EnterableInteriorZone {
+  x: number;
+  z: number;
+  rx: number;
+  rz: number;
+  maxY: number;
 }
 
 export interface PierZone {
@@ -134,6 +154,7 @@ export interface RadarPoint {
 
 export interface IslandRadarSnapshot {
   islandRadius: number;
+  islandShape: IslandShape;
   player: { x: number; y: number; z: number; ry: number };
   tuanGuru: { x: number; y: number; z: number } | null;
   buildings: RadarPoint[];
@@ -144,6 +165,7 @@ export interface IslandRadarSnapshot {
 export interface BuiltIslandWorld {
   hotspots: InteractiveHotspot[];
   platforms: PlatformCollider[];
+  enterableInteriors: EnterableInteriorZone[];
   pierZones: PierZone[];
   vehicles: VehicleActor[];
   npcRigs: AvatarRig[];
@@ -156,6 +178,7 @@ export interface BuiltIslandWorld {
   }[];
   shadowGenerator: ShadowGenerator;
   islandRadius: number;
+  islandShape: IslandShape;
   tallBuildingCenter: [number, number];
   mazeCenter: [number, number];
   updateClockDisplay: (now: Date) => void;
@@ -944,6 +967,136 @@ const ISLAND_VISUAL_THEMES: Record<string, IslandVisualTheme> = {
 
 function getIslandVisualTheme(islandSlug: string): IslandVisualTheme {
   return ISLAND_VISUAL_THEMES[islandSlug] || ISLAND_VISUAL_THEMES['smile-central'];
+}
+
+const ISLAND_INDEX_MAP: Record<string, number> = {
+  'smile-central': 0,
+  'english-island': 1,
+  'literacy-island': 2,
+  'numeracy-island': 3,
+  'hots-island': 4,
+  'life-skill-island': 5,
+  'harmony-island': 6,
+  'master-island': 7,
+  'innovation-island': 8,
+  'summit-island': 9,
+  'bonus-sky-arena': 10,
+  'bonus-galaxy-festival': 11,
+};
+
+function getIslandIndex(islandSlug: string): number {
+  return ISLAND_INDEX_MAP[islandSlug] ?? 0;
+}
+
+export function getIslandShape(islandSlug: string): IslandShape {
+  if (islandSlug === 'bonus-sky-arena' || islandSlug === 'bonus-galaxy-festival') {
+    return 'diamond';
+  }
+  if (
+    islandSlug === 'hots-island' ||
+    islandSlug === 'life-skill-island' ||
+    islandSlug === 'harmony-island' ||
+    islandSlug === 'master-island' ||
+    islandSlug === 'innovation-island' ||
+    islandSlug === 'summit-island'
+  ) {
+    return 'square';
+  }
+  return 'circle';
+}
+
+function getShapeRadiusAtAngle(shape: IslandShape, radius: number, angle: number): number {
+  if (shape === 'square') {
+    const denom = Math.max(0.001, Math.max(Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle))));
+    return radius / denom;
+  }
+  if (shape === 'diamond') {
+    const denom = Math.max(0.001, Math.abs(Math.cos(angle)) + Math.abs(Math.sin(angle)));
+    return radius / denom;
+  }
+  return radius;
+}
+
+function getCoastalPoint(
+  shape: IslandShape,
+  radius: number,
+  angle: number,
+  inset = 0,
+): [number, number] {
+  const r = Math.max(8, getShapeRadiusAtAngle(shape, radius, angle) - inset);
+  return [Math.round(Math.cos(angle) * r * 10) / 10, Math.round(Math.sin(angle) * r * 10) / 10];
+}
+
+function getShoreOutwardAngle(shape: IslandShape, x: number, z: number): number {
+  if (shape === 'square') {
+    if (Math.abs(x) >= Math.abs(z)) {
+      return x >= 0 ? Math.PI / 2 : -Math.PI / 2;
+    }
+    return z >= 0 ? 0 : Math.PI;
+  }
+  if (shape === 'diamond') {
+    const sx = x >= 0 ? 1 : -1;
+    const sz = z >= 0 ? 1 : -1;
+    return Math.atan2(sx, sz);
+  }
+  return Math.atan2(x, z);
+}
+
+function isInsideShape(shape: IslandShape, x: number, z: number, limitRadius: number): boolean {
+  if (shape === 'square') {
+    return Math.max(Math.abs(x), Math.abs(z)) <= limitRadius;
+  }
+  if (shape === 'diamond') {
+    return Math.abs(x) + Math.abs(z) <= limitRadius;
+  }
+  return Math.hypot(x, z) <= limitRadius;
+}
+
+function rotateArrayByIndex<T>(arr: T[], shift: number): T[] {
+  if (arr.length <= 1) return arr;
+  const s = ((shift % arr.length) + arr.length) % arr.length;
+  return [...arr.slice(s), ...arr.slice(0, s)];
+}
+
+function makePolylineActorPath(
+  pts: [number, number][],
+  speed: number,
+  offsetDist = 0,
+): PolylineActorPath {
+  const cumLens: number[] = [0];
+  let totalLen = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, z1] = pts[i];
+    const [x2, z2] = pts[(i + 1) % pts.length];
+    totalLen += Math.hypot(x2 - x1, z2 - z1);
+    cumLens.push(totalLen);
+  }
+  return { pts, cumLens, totalLen: Math.max(1, totalLen), speed, offsetDist };
+}
+
+function samplePolylineLoop(path: PolylineActorPath, timeAcc: number): { x: number; z: number; dx: number; dz: number } {
+  const raw = (path.offsetDist + timeAcc * path.speed) % path.totalLen;
+  const dist = raw < 0 ? raw + path.totalLen : raw;
+  let seg = 0;
+  for (let i = 0; i < path.pts.length; i++) {
+    if (dist <= path.cumLens[i + 1] || i === path.pts.length - 1) {
+      seg = i;
+      break;
+    }
+  }
+  const segStart = path.cumLens[seg];
+  const segEnd = path.cumLens[seg + 1];
+  const segLen = Math.max(0.001, segEnd - segStart);
+  const t = Math.max(0, Math.min(1, (dist - segStart) / segLen));
+  const [x1, z1] = path.pts[seg];
+  const [x2, z2] = path.pts[(seg + 1) % path.pts.length];
+  const sign = path.speed >= 0 ? 1 : -1;
+  return {
+    x: x1 + (x2 - x1) * t,
+    z: z1 + (z2 - z1) * t,
+    dx: ((x2 - x1) / segLen) * sign,
+    dz: ((z2 - z1) / segLen) * sign,
+  };
 }
 
 function getPeriodLabel(hour: number, isEng = false): string {
@@ -2158,37 +2311,195 @@ function buildCivicBuildings(
   animatedMeshes: BuiltIslandWorld['animatedMeshes'],
 ) {
   const isEng = islandSlug === 'english-island';
-  // 1. Rumah Sakit / Pos Medis (Climbable Helipad Rooftop via stepped terraces!)
+  // 1. Rumah Sakit / Pos Medis (Berongga Bisa Dimasuki + Atap Helipad Tetap Bisa Dinaiki!)
   const [hx, hz] = placement.hospitalPos;
   const hosp = new TransformNode('hospitalRoot', scene);
   hosp.position = new Vector3(hx, 0, hz);
 
-  const hBody = MeshBuilder.CreateBox('hospBody', { width: 6.2, height: 3.4, depth: 4.6 }, scene);
-  hBody.position.y = 1.7;
-  hBody.material = mat(scene, 'hospBodyMat', '#FFFFFF');
-  hBody.parent = hosp;
-  shadow.addShadowCaster(hBody);
+  const hospWallMat = mat(scene, `hospWallMat_${islandSlug}`, '#FFFFFF');
+  const hospTrimMat = mat(scene, `hospTrimMat_${islandSlug}`, '#EF4444');
+  const hospGlassMat = mat(scene, `hospGlassMat_${islandSlug}`, '#BAE6FD', '#0EA5E9', 0.25);
+  const hospFloorMat = mat(scene, `hospFloorMat_${islandSlug}`, '#E2E8F0');
+  const hospSheetMat = mat(scene, `hospSheetMat_${islandSlug}`, '#38BDF8');
+  const hospPillowMat = mat(scene, `hospPillowMat_${islandSlug}`, '#F8FAFC');
+  const hospDeskMat = mat(scene, `hospDeskMat_${islandSlug}`, '#0284C7');
+  const hospCrossMat = mat(scene, `hospCrossMat_${islandSlug}`, '#DC2626', '#B91C1C');
+  const hospLampMat = mat(scene, `hospLampMat_${islandSlug}`, '#FEF9C3', '#FEF08A');
 
-  const hRoof = MeshBuilder.CreateBox('hospRoof', { width: 6.6, height: 0.35, depth: 5.0 }, scene);
-  hRoof.position.y = 3.55;
-  hRoof.material = mat(scene, 'hospRoofMat', '#EF4444');
+  const hFloor = MeshBuilder.CreateBox(`hospFloor_${islandSlug}`, { width: 7.8, height: 0.12, depth: 6.4 }, scene);
+  hFloor.position.y = 0.03;
+  hFloor.material = hospFloorMat;
+  hFloor.receiveShadows = true;
+  hFloor.parent = hosp;
+
+  // Side walls X = ±3.65 with panoramic clinic windows
+  [-3.65, 3.65].forEach((wx, wi) => {
+    for (const wz of [-2.15, 2.15]) {
+      const pil = MeshBuilder.CreateBox(`hospSPil_${wi}_${wz}`, { width: 0.4, height: 3.45, depth: 1.9 }, scene);
+      pil.position = new Vector3(wx, 1.725, wz);
+      pil.material = hospWallMat;
+      pil.parent = hosp;
+      shadow.addShadowCaster(pil);
+    }
+    const win = MeshBuilder.CreateBox(`hospSWin_${wi}`, { width: 0.14, height: 2.3, depth: 2.4 }, scene);
+    win.position = new Vector3(wx, 1.75, 0);
+    win.material = hospGlassMat;
+    win.isPickable = false;
+    win.parent = hosp;
+
+    const sill = MeshBuilder.CreateBox(`hospSSill_${wi}`, { width: 0.42, height: 0.65, depth: 2.4 }, scene);
+    sill.position = new Vector3(wx, 0.325, 0);
+    sill.material = hospWallMat;
+    sill.parent = hosp;
+
+    platforms.push({
+      id: `hosp_swall_${wi}`,
+      minX: hx + wx - 0.25,
+      maxX: hx + wx + 0.25,
+      minZ: hz - 3.1,
+      maxZ: hz + 3.1,
+      minY: 0,
+      topY: 3.74,
+    });
+  });
+
+  // Front (-Z) & Back (+Z) Walls with Wide Open 2.4m Walk-In Doors
+  [-2.95, 2.95].forEach((wz, fi) => {
+    [-2.45, 2.45].forEach((px, pi) => {
+      const pil = MeshBuilder.CreateBox(`hospFPil_${fi}_${pi}`, { width: 2.5, height: 3.45, depth: 0.4 }, scene);
+      pil.position = new Vector3(px, 1.725, wz);
+      pil.material = hospWallMat;
+      pil.parent = hosp;
+      shadow.addShadowCaster(pil);
+
+      platforms.push({
+        id: `hosp_fpil_${fi}_${pi}`,
+        minX: hx + px - 1.25,
+        maxX: hx + px + 1.25,
+        minZ: hz + wz - 0.24,
+        maxZ: hz + wz + 0.24,
+        minY: 0,
+        topY: 3.74,
+      });
+    });
+
+    const lintel = MeshBuilder.CreateBox(`hospLint_${fi}`, { width: 2.5, height: 0.96, depth: 0.4 }, scene);
+    lintel.position = new Vector3(0, 2.97, wz);
+    lintel.material = hospWallMat;
+    lintel.parent = hosp;
+
+    const doorFrame = MeshBuilder.CreateBox(`hospDFrame_${fi}`, { width: 2.55, height: 0.16, depth: 0.56 }, scene);
+    doorFrame.position = new Vector3(0, 2.48, wz);
+    doorFrame.material = hospTrimMat;
+    doorFrame.parent = hosp;
+
+    const doorMat = MeshBuilder.CreateBox(`hospMat_${fi}`, { width: 2.1, height: 0.04, depth: 0.9 }, scene);
+    doorMat.position = new Vector3(0, 0.08, wz + (wz < 0 ? -0.25 : 0.25));
+    doorMat.material = hospTrimMat;
+    doorMat.isPickable = false;
+    doorMat.parent = hosp;
+
+    platforms.push({
+      id: `hosp_lintel_${fi}`,
+      minX: hx - 1.25,
+      maxX: hx + 1.25,
+      minZ: hz + wz - 0.24,
+      maxZ: hz + wz + 0.24,
+      minY: 2.4,
+      topY: 3.74,
+    });
+
+    // Red Cross mounted safely above open doorway lintel
+    const crossV = MeshBuilder.CreateBox(`hospCrossV_${fi}`, { width: 0.24, height: 0.72, depth: 0.14 }, scene);
+    crossV.position = new Vector3(0, 3.0, wz + (wz < 0 ? -0.24 : 0.24));
+    crossV.material = hospCrossMat;
+    crossV.parent = hosp;
+
+    const crossH = MeshBuilder.CreateBox(`hospCrossH_${fi}`, { width: 0.72, height: 0.24, depth: 0.14 }, scene);
+    crossH.position = new Vector3(0, 3.0, wz + (wz < 0 ? -0.24 : 0.24));
+    crossH.material = hospCrossMat;
+    crossH.parent = hosp;
+  });
+
+  // Interior Clinic Furniture (Center aisle X ∈ [-1.1, +1.1] clear for walk-through)
+  const hospLamp = MeshBuilder.CreateBox(`hospLamp_${islandSlug}`, { width: 2.2, height: 0.1, depth: 1.0 }, scene);
+  hospLamp.position = new Vector3(0, 3.36, 0);
+  hospLamp.material = hospLampMat;
+  hospLamp.isPickable = false;
+  hospLamp.parent = hosp;
+
+  const hospDesk = MeshBuilder.CreateBox(`hospDesk_${islandSlug}`, { width: 1.35, height: 0.95, depth: 2.3 }, scene);
+  hospDesk.position = new Vector3(-2.35, 0.475, 0);
+  hospDesk.material = hospDeskMat;
+  hospDesk.parent = hosp;
+  const hospMonitor = MeshBuilder.CreateBox(`hospMon_${islandSlug}`, { width: 0.16, height: 0.45, depth: 0.65 }, scene);
+  hospMonitor.position = new Vector3(-2.45, 1.18, 0.2);
+  hospMonitor.material = hospGlassMat;
+  hospMonitor.parent = hosp;
+  platforms.push({
+    id: `hosp_desk`,
+    minX: hx - 3.05,
+    maxX: hx - 1.65,
+    minZ: hz - 1.15,
+    maxZ: hz + 1.15,
+    minY: 0,
+    topY: 1.02,
+  });
+
+  [-1.35, 1.35].forEach((bz, bi) => {
+    const bedFrame = MeshBuilder.CreateBox(`hospBed_${bi}`, { width: 1.85, height: 0.56, depth: 1.15 }, scene);
+    bedFrame.position = new Vector3(2.25, 0.28, bz);
+    bedFrame.material = hospSheetMat;
+    bedFrame.parent = hosp;
+    const pillow = MeshBuilder.CreateBox(`hospPillow_${bi}`, { width: 0.45, height: 0.18, depth: 0.78 }, scene);
+    pillow.position = new Vector3(2.85, 0.63, bz);
+    pillow.material = hospPillowMat;
+    pillow.parent = hosp;
+    platforms.push({
+      id: `hosp_bed_${bi}`,
+      minX: hx + 1.3,
+      maxX: hx + 3.2,
+      minZ: hz + bz - 0.6,
+      maxZ: hz + bz + 0.6,
+      minY: 0,
+      topY: 0.66,
+    });
+  });
+
+  const medCab = MeshBuilder.CreateBox(`hospMedCab_${islandSlug}`, { width: 0.65, height: 1.85, depth: 1.1 }, scene);
+  medCab.position = new Vector3(3.0, 0.925, 0);
+  medCab.material = hospWallMat;
+  medCab.parent = hosp;
+  platforms.push({
+    id: `hosp_medcab`,
+    minX: hx + 2.65,
+    maxX: hx + 3.35,
+    minZ: hz - 0.55,
+    maxZ: hz + 0.55,
+    minY: 0,
+    topY: 1.9,
+  });
+
+  const hRoof = MeshBuilder.CreateBox('hospRoof', { width: 7.9, height: 0.34, depth: 6.5 }, scene);
+  hRoof.position.y = 3.57;
+  hRoof.material = hospTrimMat;
   hRoof.parent = hosp;
 
-  // Climbable side steps leading up to Hospital rooftop (y=1.15 -> y=2.30 -> rooftop y=3.72)
-  const hStep1 = MeshBuilder.CreateBox('hospStep1', { width: 2.2, height: 1.15, depth: 2.2 }, scene);
-  hStep1.position = new Vector3(4.2, 0.575, 1.3);
+  // Climbable side steps leading up to Hospital rooftop (y=1.18 -> y=2.36 -> rooftop y=3.74)
+  const hStep1 = MeshBuilder.CreateBox('hospStep1', { width: 2.1, height: 1.18, depth: 2.2 }, scene);
+  hStep1.position = new Vector3(4.95, 0.59, 1.3);
   hStep1.material = mat(scene, 'hospStep1Mat', '#CBD5E1');
   hStep1.parent = hosp;
 
-  const hStep2 = MeshBuilder.CreateBox('hospStep2', { width: 2.2, height: 2.3, depth: 2.2 }, scene);
-  hStep2.position = new Vector3(4.2, 1.15, -1.0);
+  const hStep2 = MeshBuilder.CreateBox('hospStep2', { width: 2.1, height: 2.36, depth: 2.2 }, scene);
+  hStep2.position = new Vector3(4.95, 1.18, -1.0);
   hStep2.material = mat(scene, 'hospStep2Mat', '#94A3B8');
   hStep2.parent = hosp;
 
   platforms.push(
-    { id: 'hosp_step1', minX: hx + 3.1, maxX: hx + 5.3, minZ: hz + 0.2, maxZ: hz + 2.4, topY: 1.15 },
-    { id: 'hosp_step2', minX: hx + 3.1, maxX: hx + 5.3, minZ: hz - 2.1, maxZ: hz + 0.1, topY: 2.3 },
-    { id: 'hosp_roof', minX: hx - 3.3, maxX: hx + 3.3, minZ: hz - 2.5, maxZ: hz + 2.5, topY: 3.72 },
+    { id: 'hosp_step1', minX: hx + 3.9, maxX: hx + 6.0, minZ: hz + 0.2, maxZ: hz + 2.4, topY: 1.18 },
+    { id: 'hosp_step2', minX: hx + 3.9, maxX: hx + 6.0, minZ: hz - 2.1, maxZ: hz + 0.1, topY: 2.36 },
+    { id: 'hosp_roof', minX: hx - 3.95, maxX: hx + 3.95, minZ: hz - 3.25, maxZ: hz + 3.25, minY: 3.3, topY: 3.74 },
   );
   hotspots.push(
     buildCoinPickup(
@@ -2196,31 +2507,21 @@ function buildCivicBuildings(
       `coin_${islandSlug}_hosp_roof`,
       `coin_${islandSlug}_hosp_roof`,
       hx,
-      4.6,
+      4.65,
       hz,
       animatedMeshes,
       isEng,
     ),
   );
 
-  const crossV = MeshBuilder.CreateBox('hospCrossV', { width: 0.45, height: 1.5, depth: 0.2 }, scene);
-  crossV.position = new Vector3(0, 2.2, 2.38);
-  crossV.material = mat(scene, 'hospCrossMat1', '#DC2626', '#B91C1C');
-  crossV.parent = hosp;
-
-  const crossH = MeshBuilder.CreateBox('hospCrossH', { width: 1.5, height: 0.45, depth: 0.2 }, scene);
-  crossH.position = new Vector3(0, 2.2, 2.38);
-  crossH.material = mat(scene, 'hospCrossMat2', '#DC2626', '#B91C1C');
-  crossH.parent = hosp;
-
   const hospSign = makeSignPlane(
     scene,
     'hospSign',
-    isEng ? 'MEDICAL CLINIC · CLIMB ROOF' : 'RUMAH SAKIT · ATAP BISA NAIK',
+    isEng ? 'MEDICAL CLINIC · WALK INSIDE' : 'RUMAH SAKIT · BISA MASUK',
     '#991B1B',
     '#FFFFFF',
-    4.1,
-    0.8,
+    4.4,
+    0.85,
   );
   hospSign.position = new Vector3(0, 5.2, 0);
   hospSign.parent = hosp;
@@ -2230,44 +2531,191 @@ function buildCivicBuildings(
     kind: 'hospital',
     label: isEng ? 'Medical Clinic & Health Post' : 'Rumah Sakit & Pos Medis',
     sublabel: isEng
-      ? 'Approach or press [E] to rest & restore full Hearts!'
-      : 'Hampiri atau tekan [E] untuk memulihkan fisik & mengisi penuh Nyawa (Hati)!',
-    position: new Vector3(hx, 0, hz),
-    radius: 4.5,
-    autoOpenOnEnter: true,
+      ? 'Walk inside to the reception desk & press [E] to restore full Hearts!'
+      : 'Masuk lewat pintu lalu tekan [E] di meja dokter untuk mengisi penuh Nyawa!',
+    position: new Vector3(hx - 1.3, 0, hz),
+    radius: 2.35,
+    autoOpenOnEnter: false,
     mesh: hosp,
   });
 
-  // 2. Perpustakaan (Climbable 2-Level Terrace & Roof!)
+  // 2. Perpustakaan (Berongga Bisa Dimasuki + Rak Buku + Atap Tetap Bisa Dinaiki!)
   const [lx, lz] = placement.libraryPos;
   const lib = new TransformNode('libraryRoot', scene);
   lib.position = new Vector3(lx, 0, lz);
 
-  const lBody = MeshBuilder.CreateBox('libBody', { width: 6.2, height: 3.3, depth: 4.6 }, scene);
-  lBody.position.y = 1.65;
-  lBody.material = mat(scene, 'libBodyMat', '#FEF3C7');
-  lBody.parent = lib;
-  shadow.addShadowCaster(lBody);
+  const libWallMat = mat(scene, `libWallMat_${islandSlug}`, '#FEF3C7');
+  const libBlueMat = mat(scene, `libBlueMat_${islandSlug}`, '#1D4ED8');
+  const libFloorMat = mat(scene, `libFloorMat_${islandSlug}`, '#B45309');
+  const libWoodMat = mat(scene, `libWoodMat_${islandSlug}`, '#78350F');
+  const libGlassMat = mat(scene, `libGlassMat_${islandSlug}`, '#BFDBFE', '#60A5FA', 0.25);
+  const libLampMat = mat(scene, `libLampMat_${islandSlug}`, '#FEF9C3', '#FDE047');
+  const bookPalette = ['#EF4444', '#2563EB', '#10B981', '#F59E0B', '#A855F7'];
 
-  const lDeck = MeshBuilder.CreateBox('libDeck', { width: 6.6, height: 0.3, depth: 5.0 }, scene);
-  lDeck.position.y = 3.4;
-  lDeck.material = mat(scene, 'libDeckMat', '#1D4ED8');
+  const lFloor = MeshBuilder.CreateBox(`libFloor_${islandSlug}`, { width: 7.8, height: 0.12, depth: 6.4 }, scene);
+  lFloor.position.y = 0.03;
+  lFloor.material = libFloorMat;
+  lFloor.receiveShadows = true;
+  lFloor.parent = lib;
+
+  [-3.65, 3.65].forEach((wx, wi) => {
+    for (const wz of [-2.15, 2.15]) {
+      const pil = MeshBuilder.CreateBox(`libSPil_${wi}_${wz}`, { width: 0.4, height: 3.35, depth: 1.9 }, scene);
+      pil.position = new Vector3(wx, 1.675, wz);
+      pil.material = libWallMat;
+      pil.parent = lib;
+      shadow.addShadowCaster(pil);
+    }
+    const win = MeshBuilder.CreateBox(`libSWin_${wi}`, { width: 0.14, height: 2.2, depth: 2.4 }, scene);
+    win.position = new Vector3(wx, 1.72, 0);
+    win.material = libGlassMat;
+    win.isPickable = false;
+    win.parent = lib;
+
+    const sill = MeshBuilder.CreateBox(`libSSill_${wi}`, { width: 0.42, height: 0.65, depth: 2.4 }, scene);
+    sill.position = new Vector3(wx, 0.325, 0);
+    sill.material = libWallMat;
+    sill.parent = lib;
+
+    platforms.push({
+      id: `lib_swall_${wi}`,
+      minX: lx + wx - 0.25,
+      maxX: lx + wx + 0.25,
+      minZ: lz - 3.1,
+      maxZ: lz + 3.1,
+      minY: 0,
+      topY: 3.64,
+    });
+  });
+
+  [-2.95, 2.95].forEach((wz, fi) => {
+    [-2.45, 2.45].forEach((px, pi) => {
+      const pil = MeshBuilder.CreateBox(`libFPil_${fi}_${pi}`, { width: 2.5, height: 3.35, depth: 0.4 }, scene);
+      pil.position = new Vector3(px, 1.675, wz);
+      pil.material = libWallMat;
+      pil.parent = lib;
+      shadow.addShadowCaster(pil);
+
+      platforms.push({
+        id: `lib_fpil_${fi}_${pi}`,
+        minX: lx + px - 1.25,
+        maxX: lx + px + 1.25,
+        minZ: lz + wz - 0.24,
+        maxZ: lz + wz + 0.24,
+        minY: 0,
+        topY: 3.64,
+      });
+    });
+
+    const lintel = MeshBuilder.CreateBox(`libLint_${fi}`, { width: 2.5, height: 0.88, depth: 0.4 }, scene);
+    lintel.position = new Vector3(0, 2.91, wz);
+    lintel.material = libWallMat;
+    lintel.parent = lib;
+
+    const archTrim = MeshBuilder.CreateBox(`libArch_${fi}`, { width: 2.55, height: 0.16, depth: 0.56 }, scene);
+    archTrim.position = new Vector3(0, 2.44, wz);
+    archTrim.material = libBlueMat;
+    archTrim.parent = lib;
+
+    const rug = MeshBuilder.CreateBox(`libMat_${fi}`, { width: 2.1, height: 0.04, depth: 0.9 }, scene);
+    rug.position = new Vector3(0, 0.08, wz + (wz < 0 ? -0.25 : 0.25));
+    rug.material = libBlueMat;
+    rug.isPickable = false;
+    rug.parent = lib;
+
+    platforms.push({
+      id: `lib_lintel_${fi}`,
+      minX: lx - 1.25,
+      maxX: lx + 1.25,
+      minZ: lz + wz - 0.24,
+      maxZ: lz + wz + 0.24,
+      minY: 2.38,
+      topY: 3.64,
+    });
+  });
+
+  // Interior Library Furniture: Librarian Desk (Left) + Colorful Bookshelves & Reading Table (Right)
+  const libLamp = MeshBuilder.CreateBox(`libLamp_${islandSlug}`, { width: 2.2, height: 0.1, depth: 1.0 }, scene);
+  libLamp.position = new Vector3(0, 3.24, 0);
+  libLamp.material = libLampMat;
+  libLamp.isPickable = false;
+  libLamp.parent = lib;
+
+  const libDesk = MeshBuilder.CreateBox(`libDesk_${islandSlug}`, { width: 1.35, height: 0.95, depth: 2.2 }, scene);
+  libDesk.position = new Vector3(-2.3, 0.475, 0);
+  libDesk.material = libWoodMat;
+  libDesk.parent = lib;
+  const bookStack = MeshBuilder.CreateBox(`libBStack_${islandSlug}`, { width: 0.42, height: 0.28, depth: 0.55 }, scene);
+  bookStack.position = new Vector3(-2.2, 1.09, -0.35);
+  bookStack.material = mat(scene, `libStackMat_${islandSlug}`, '#EF4444');
+  bookStack.parent = lib;
+  platforms.push({
+    id: `lib_desk`,
+    minX: lx - 3.0,
+    maxX: lx - 1.6,
+    minZ: lz - 1.1,
+    maxZ: lz + 1.1,
+    minY: 0,
+    topY: 1.02,
+  });
+
+  [-1.55, 1.55].forEach((sz, si) => {
+    const shelf = MeshBuilder.CreateBox(`libShelf_${si}`, { width: 0.72, height: 2.35, depth: 1.65 }, scene);
+    shelf.position = new Vector3(2.85, 1.175, sz);
+    shelf.material = libWoodMat;
+    shelf.parent = lib;
+
+    for (let r = 0; r < 3; r++) {
+      const bookRow = MeshBuilder.CreateBox(`libBooks_${si}_${r}`, { width: 0.48, height: 0.34, depth: 1.4 }, scene);
+      bookRow.position = new Vector3(2.74, 0.58 + r * 0.65, sz);
+      bookRow.material = mat(scene, `libBookMat_${si}_${r}`, bookPalette[(si * 2 + r) % bookPalette.length]);
+      bookRow.parent = lib;
+    }
+
+    platforms.push({
+      id: `lib_shelf_${si}`,
+      minX: lx + 2.45,
+      maxX: lx + 3.25,
+      minZ: lz + sz - 0.85,
+      maxZ: lz + sz + 0.85,
+      minY: 0,
+      topY: 2.42,
+    });
+  });
+
+  const readTable = MeshBuilder.CreateBox(`libRTable_${islandSlug}`, { width: 1.15, height: 0.78, depth: 1.35 }, scene);
+  readTable.position = new Vector3(1.8, 0.39, 0);
+  readTable.material = libWoodMat;
+  readTable.parent = lib;
+  platforms.push({
+    id: `lib_rtable`,
+    minX: lx + 1.2,
+    maxX: lx + 2.4,
+    minZ: lz - 0.7,
+    maxZ: lz + 0.7,
+    minY: 0,
+    topY: 0.85,
+  });
+
+  const lDeck = MeshBuilder.CreateBox('libDeck', { width: 7.9, height: 0.34, depth: 6.5 }, scene);
+  lDeck.position.y = 3.47;
+  lDeck.material = libBlueMat;
   lDeck.parent = lib;
 
-  const lStep1 = MeshBuilder.CreateBox('libStep1', { width: 2.2, height: 1.15, depth: 2.2 }, scene);
-  lStep1.position = new Vector3(-4.2, 0.575, 1.2);
+  const lStep1 = MeshBuilder.CreateBox('libStep1', { width: 2.1, height: 1.15, depth: 2.2 }, scene);
+  lStep1.position = new Vector3(-4.95, 0.575, 1.2);
   lStep1.material = mat(scene, 'libStep1Mat', '#93C5FD');
   lStep1.parent = lib;
 
-  const lStep2 = MeshBuilder.CreateBox('libStep2', { width: 2.2, height: 2.3, depth: 2.2 }, scene);
-  lStep2.position = new Vector3(-4.2, 1.15, -1.1);
+  const lStep2 = MeshBuilder.CreateBox('libStep2', { width: 2.1, height: 2.3, depth: 2.2 }, scene);
+  lStep2.position = new Vector3(-4.95, 1.15, -1.1);
   lStep2.material = mat(scene, 'libStep2Mat', '#60A5FA');
   lStep2.parent = lib;
 
   platforms.push(
-    { id: 'lib_step1', minX: lx - 5.3, maxX: lx - 3.1, minZ: lz + 0.1, maxZ: lz + 2.3, topY: 1.15 },
-    { id: 'lib_step2', minX: lx - 5.3, maxX: lx - 3.1, minZ: lz - 2.2, maxZ: lz, topY: 2.3 },
-    { id: 'lib_roof', minX: lx - 3.3, maxX: lx + 3.3, minZ: lz - 2.5, maxZ: lz + 2.5, topY: 3.55 },
+    { id: 'lib_step1', minX: lx - 6.0, maxX: lx - 3.9, minZ: lz + 0.1, maxZ: lz + 2.3, topY: 1.15 },
+    { id: 'lib_step2', minX: lx - 6.0, maxX: lx - 3.9, minZ: lz - 2.2, maxZ: lz, topY: 2.3 },
+    { id: 'lib_roof', minX: lx - 3.95, maxX: lx + 3.95, minZ: lz - 3.25, maxZ: lz + 3.25, minY: 3.2, topY: 3.64 },
   );
 
   hotspots.push(
@@ -2277,7 +2725,7 @@ function buildCivicBuildings(
       `key_${islandSlug}_library`,
       isEng ? 'Library Roof Map Key' : 'Kunci Peta Atap Perpustakaan',
       lx,
-      4.5,
+      4.55,
       lz,
       animatedMeshes,
       isEng,
@@ -2287,11 +2735,11 @@ function buildCivicBuildings(
   const libSign = makeSignPlane(
     scene,
     'libSign',
-    isEng ? 'ENGLISH LIBRARY · HOMEWORK' : 'PERPUSTAKAAN · PR & ATAP',
+    isEng ? 'LIBRARY · WALK INSIDE' : 'PERPUSTAKAAN · BISA MASUK',
     '#1E3A8A',
     '#FDE047',
-    4.2,
-    0.8,
+    4.4,
+    0.85,
   );
   libSign.position = new Vector3(0, 5.4, 0);
   libSign.parent = lib;
@@ -2301,11 +2749,11 @@ function buildCivicBuildings(
     kind: 'library',
     label: isEng ? 'Kampung Inggris Library' : 'Perpustakaan Daerah Pulau',
     sublabel: isEng
-      ? 'Approach or press [E] for Homework & Map Key Puzzles!'
-      : 'Hampiri atau tekan [E] untuk Misi Pekerjaan Rumah (PR) & Teka-Teki Kunci Peta',
-    position: new Vector3(lx, 0, lz),
-    radius: 4.5,
-    autoOpenOnEnter: true,
+      ? 'Walk inside to the librarian desk & press [E] for Homework & Map Keys!'
+      : 'Masuk lewat pintu lalu tekan [E] di meja pustakawan untuk Misi PR & Kunci Peta',
+    position: new Vector3(lx - 1.3, 0, lz),
+    radius: 2.35,
+    autoOpenOnEnter: false,
     mesh: lib,
   });
 
@@ -2575,6 +3023,500 @@ function buildCenterRingRoad(scene: Scene, centerRadius: number, islandSlug = 's
   }
 }
 
+function buildTrafficLightPole(
+  scene: Scene,
+  id: string,
+  x: number,
+  z: number,
+  rotY: number,
+  phaseOffset: number,
+  platforms: PlatformCollider[],
+  customAnimators: ((dt: number, timeAcc: number) => void)[],
+) {
+  const root = new TransformNode(`tl_${id}`, scene);
+  root.position = new Vector3(x, 0, z);
+  root.rotation.y = rotY;
+
+  const poleMat = mat(scene, `tlPoleM_${id}`, '#1E293B');
+  const boxMat = mat(scene, `tlBoxM_${id}`, '#0F172A');
+
+  const base = MeshBuilder.CreateCylinder(`tlBase_${id}`, { diameter: 0.56, height: 0.25, tessellation: 10 }, scene);
+  base.position.y = 0.125;
+  base.material = poleMat;
+  base.parent = root;
+
+  const post = MeshBuilder.CreateCylinder(`tlPost_${id}`, { diameter: 0.24, height: 4.8, tessellation: 10 }, scene);
+  post.position.y = 2.4;
+  post.material = poleMat;
+  post.parent = root;
+
+  const arm = MeshBuilder.CreateBox(`tlArm_${id}`, { width: 2.1, height: 0.16, depth: 0.16 }, scene);
+  arm.position = new Vector3(0.95, 4.65, 0);
+  arm.material = poleMat;
+  arm.parent = root;
+
+  const housing = MeshBuilder.CreateBox(`tlHouse_${id}`, { width: 0.52, height: 1.45, depth: 0.44 }, scene);
+  housing.position = new Vector3(1.55, 4.2, 0);
+  housing.material = boxMat;
+  housing.parent = root;
+
+  const redMat = mat(scene, `tlRedM_${id}`, '#7F1D1D', '#EF4444');
+  const yelMat = mat(scene, `tlYelM_${id}`, '#713F12', '#FACC15');
+  const grnMat = mat(scene, `tlGrnM_${id}`, '#14532D', '#22C55E');
+
+  const redLens = MeshBuilder.CreateSphere(`tlRed_${id}`, { diameter: 0.34, segments: 8 }, scene);
+  redLens.position = new Vector3(1.55, 4.65, 0.04);
+  redLens.scaling.z = 0.55;
+  redLens.material = redMat;
+  redLens.parent = root;
+
+  const yelLens = MeshBuilder.CreateSphere(`tlYel_${id}`, { diameter: 0.34, segments: 8 }, scene);
+  yelLens.position = new Vector3(1.55, 4.2, 0.04);
+  yelLens.scaling.z = 0.55;
+  yelLens.material = yelMat;
+  yelLens.parent = root;
+
+  const grnLens = MeshBuilder.CreateSphere(`tlGrn_${id}`, { diameter: 0.34, segments: 8 }, scene);
+  grnLens.position = new Vector3(1.55, 3.75, 0.04);
+  grnLens.scaling.z = 0.55;
+  grnLens.material = grnMat;
+  grnLens.parent = root;
+
+  platforms.push({
+    id: `tl_col_${id}`,
+    minX: x - 0.36,
+    maxX: x + 0.36,
+    minZ: z - 0.36,
+    maxZ: z + 0.36,
+    minY: 0,
+    topY: 4.9,
+  });
+
+  customAnimators.push((_dt, timeAcc) => {
+    const t = (timeAcc + phaseOffset) % 12;
+    const isGreen = t < 5.0;
+    const isYellow = t >= 5.0 && t < 6.2;
+    const isRed = t >= 6.2;
+    grnMat.emissiveColor = isGreen ? Color3.FromHexString('#22C55E') : Color3.FromHexString('#052E16');
+    yelMat.emissiveColor = isYellow ? Color3.FromHexString('#FACC15') : Color3.FromHexString('#271A04');
+    redMat.emissiveColor = isRed ? Color3.FromHexString('#EF4444') : Color3.FromHexString('#2D0909');
+  });
+}
+
+function buildCrossroadArms(
+  scene: Scene,
+  islandSlug: string,
+  armStart: number,
+  armEnd: number,
+  platforms: PlatformCollider[],
+  customAnimators: ((dt: number, timeAcc: number) => void)[],
+  outerLightOffset: number,
+) {
+  const rCol = getIslandVisualTheme(islandSlug).roadColors;
+  const roadMat = mat(scene, `crRoadM_${islandSlug}`, '#334155');
+  const dashMat = mat(scene, `crDashM_${islandSlug}`, rCol.dash);
+  const curbMat = mat(scene, `crCurbM_${islandSlug}`, rCol.curb);
+  const zebraMat = mat(scene, `crZebraM_${islandSlug}`, '#FFFFFF');
+
+  const armLen = Math.max(8, armEnd - armStart);
+  const mid = (armStart + armEnd) / 2;
+
+  const arms: { x: number; z: number; rotY: number }[] = [
+    { x: 0, z: mid, rotY: 0 },
+    { x: 0, z: -mid, rotY: Math.PI },
+    { x: mid, z: 0, rotY: Math.PI / 2 },
+    { x: -mid, z: 0, rotY: -Math.PI / 2 },
+  ];
+
+  arms.forEach((arm, ai) => {
+    const slab = MeshBuilder.CreateBox(`crSlab_${islandSlug}_${ai}`, { width: 6.8, height: 0.052, depth: armLen }, scene);
+    slab.position = new Vector3(arm.x, 0.022, arm.z);
+    slab.rotation.y = arm.rotY;
+    slab.material = roadMat;
+    slab.receiveShadows = true;
+
+    for (const side of [-3.52, 3.52]) {
+      const curb = MeshBuilder.CreateBox(`crCurb_${islandSlug}_${ai}_${side}`, { width: 0.28, height: 0.09, depth: armLen }, scene);
+      curb.position = new Vector3(
+        arm.x + Math.cos(arm.rotY) * side,
+        0.04,
+        arm.z - Math.sin(arm.rotY) * side,
+      );
+      curb.rotation.y = arm.rotY;
+      curb.material = curbMat;
+      curb.receiveShadows = true;
+    }
+
+    const dashCount = Math.floor(armLen / 3.8);
+    for (let d = 0; d < dashCount; d++) {
+      const along = armStart + 1.8 + d * 3.8;
+      const dash = MeshBuilder.CreateBox(`crDash_${islandSlug}_${ai}_${d}`, { width: 0.22, height: 0.062, depth: 1.9 }, scene);
+      dash.position = new Vector3(Math.sin(arm.rotY) * along, 0.031, Math.cos(arm.rotY) * along);
+      dash.rotation.y = arm.rotY;
+      dash.material = dashMat;
+    }
+
+    // Zebra crossing near the outer junction
+    const zAlong = armEnd - 5.2;
+    for (let s = -2; s <= 2; s++) {
+      const strip = MeshBuilder.CreateBox(`crZeb_${islandSlug}_${ai}_${s}`, { width: 0.55, height: 0.065, depth: 2.2 }, scene);
+      const perp = s * 1.1;
+      strip.position = new Vector3(
+        Math.sin(arm.rotY) * zAlong + Math.cos(arm.rotY) * perp,
+        0.032,
+        Math.cos(arm.rotY) * zAlong - Math.sin(arm.rotY) * perp,
+      );
+      strip.rotation.y = arm.rotY;
+      strip.material = zebraMat;
+    }
+  });
+
+  // 8 animated Traffic Lights: 4 at central roundabout crossroad + 4 at outer crossroad junctions
+  const tlSpecs: [string, number, number, number, number][] = [
+    ['ns_n', 4.6, 17.5, Math.PI, 0],
+    ['ns_s', -4.6, -17.5, 0, 0],
+    ['ew_e', 17.5, -4.6, -Math.PI / 2, 6.0],
+    ['ew_w', -17.5, 4.6, Math.PI / 2, 6.0],
+    ['out_n', -4.6, outerLightOffset, 0, 0],
+    ['out_s', 4.6, -outerLightOffset, Math.PI, 0],
+    ['out_e', outerLightOffset, 4.6, Math.PI / 2, 6.0],
+    ['out_w', -outerLightOffset, -4.6, -Math.PI / 2, 6.0],
+  ];
+  tlSpecs.forEach(([tag, tx, tz, ry, phase]) => {
+    buildTrafficLightPole(scene, `${islandSlug}_${tag}`, tx, tz, ry, phase, platforms, customAnimators);
+  });
+}
+
+function buildSquareAndCrossRoads(
+  scene: Scene,
+  islandSlug: string,
+  platforms: PlatformCollider[],
+  customAnimators: ((dt: number, timeAcc: number) => void)[],
+) {
+  buildCenterRingRoad(scene, 13.5, islandSlug);
+  buildCrossroadArms(scene, islandSlug, 15.8, 59.5, platforms, customAnimators, 56.5);
+
+  const rCol = getIslandVisualTheme(islandSlug).roadColors;
+  const roadMat = mat(scene, `sqRoadM_${islandSlug}`, '#334155');
+  const bikeMat = mat(scene, `sqBikeM_${islandSlug}`, rCol.bikeLane);
+  const bikeDivMat = mat(scene, `sqBikeDiv_${islandSlug}`, '#ECFDF5');
+  const dashMat = mat(scene, `sqDashM_${islandSlug}`, rCol.dash);
+
+  const halfSide = 62.0;
+  const fullEdge = halfSide * 2 + 7.4;
+  const innerBikeHalf = halfSide - 2.6;
+  const innerDivHalf = halfSide - 1.65;
+
+  const sides: { x: number; z: number; rotY: number; bx: number; bz: number; dx: number; dz: number }[] = [
+    { x: 0, z: halfSide, rotY: Math.PI / 2, bx: 0, bz: innerBikeHalf, dx: 0, dz: innerDivHalf },
+    { x: 0, z: -halfSide, rotY: Math.PI / 2, bx: 0, bz: -innerBikeHalf, dx: 0, dz: -innerDivHalf },
+    { x: halfSide, z: 0, rotY: 0, bx: innerBikeHalf, bz: 0, dx: innerDivHalf, dz: 0 },
+    { x: -halfSide, z: 0, rotY: 0, bx: -innerBikeHalf, bz: 0, dx: -innerDivHalf, dz: 0 },
+  ];
+
+  sides.forEach((s, si) => {
+    const slab = MeshBuilder.CreateBox(`sqSlab_${islandSlug}_${si}`, { width: 7.4, height: 0.05, depth: fullEdge }, scene);
+    slab.position = new Vector3(s.x, 0.02, s.z);
+    slab.rotation.y = s.rotY;
+    slab.material = roadMat;
+    slab.receiveShadows = true;
+
+    const bikeStrip = MeshBuilder.CreateBox(`sqBike_${islandSlug}_${si}`, { width: 1.85, height: 0.056, depth: fullEdge - 7.4 }, scene);
+    bikeStrip.position = new Vector3(s.bx, 0.024, s.bz);
+    bikeStrip.rotation.y = s.rotY;
+    bikeStrip.material = bikeMat;
+    bikeStrip.receiveShadows = true;
+
+    const div = MeshBuilder.CreateBox(`sqDiv_${islandSlug}_${si}`, { width: 0.16, height: 0.06, depth: fullEdge - 7.4 }, scene);
+    div.position = new Vector3(s.dx, 0.028, s.dz);
+    div.rotation.y = s.rotY;
+    div.material = bikeDivMat;
+
+    for (let t = -halfSide + 5; t <= halfSide - 5; t += 6.2) {
+      const dash = MeshBuilder.CreateBox(`sqDash_${islandSlug}_${si}_${t}`, { width: 0.25, height: 0.06, depth: 2.8 }, scene);
+      dash.position =
+        s.rotY === 0 ? new Vector3(s.x + (s.x > 0 ? 0.8 : -0.8), 0.03, t) : new Vector3(t, 0.03, s.z + (s.z > 0 ? 0.8 : -0.8));
+      dash.rotation.y = s.rotY;
+      dash.material = dashMat;
+    }
+  });
+}
+
+function buildDiamondMobaRoads(
+  scene: Scene,
+  islandSlug: string,
+  platforms: PlatformCollider[],
+  customAnimators: ((dt: number, timeAcc: number) => void)[],
+) {
+  buildCenterRingRoad(scene, 13.5, islandSlug);
+  buildCrossroadArms(scene, islandSlug, 15.8, 63.0, platforms, customAnimators, 58.0);
+
+  const rCol = getIslandVisualTheme(islandSlug).roadColors;
+  const roadMat = mat(scene, `dmRoadM_${islandSlug}`, '#334155');
+  const bikeMat = mat(scene, `dmBikeM_${islandSlug}`, rCol.bikeLane);
+  const bikeDivMat = mat(scene, `dmBikeDiv_${islandSlug}`, '#ECFDF5');
+  const dashMat = mat(scene, `dmDashM_${islandSlug}`, rCol.dash);
+  const accentMat = mat(scene, `dmAccM_${islandSlug}`, rCol.curb, rCol.bikeLane);
+
+  const cornerD = 66.0;
+  const edgeLen = cornerD * Math.SQRT2 + 2.2;
+  const edges: [number, number, number][] = [
+    [cornerD * 0.5, cornerD * 0.5, -Math.PI / 4],
+    [cornerD * 0.5, -cornerD * 0.5, Math.PI / 4],
+    [-cornerD * 0.5, -cornerD * 0.5, -Math.PI / 4],
+    [-cornerD * 0.5, cornerD * 0.5, Math.PI / 4],
+  ];
+
+  edges.forEach(([ex, ez, rotY], ei) => {
+    const len = Math.hypot(ex, ez) || 1;
+    const nx = ex / len;
+    const nz = ez / len;
+
+    const slab = MeshBuilder.CreateBox(`dmSlab_${islandSlug}_${ei}`, { width: 7.4, height: 0.052, depth: edgeLen }, scene);
+    slab.position = new Vector3(ex, 0.022, ez);
+    slab.rotation.y = rotY;
+    slab.material = roadMat;
+    slab.receiveShadows = true;
+
+    const bike = MeshBuilder.CreateBox(`dmBike_${islandSlug}_${ei}`, { width: 1.85, height: 0.057, depth: edgeLen - 6.0 }, scene);
+    bike.position = new Vector3(ex - nx * 2.55, 0.025, ez - nz * 2.55);
+    bike.rotation.y = rotY;
+    bike.material = bikeMat;
+    bike.receiveShadows = true;
+
+    const div = MeshBuilder.CreateBox(`dmDiv_${islandSlug}_${ei}`, { width: 0.16, height: 0.06, depth: edgeLen - 6.0 }, scene);
+    div.position = new Vector3(ex - nx * 1.6, 0.029, ez - nz * 1.6);
+    div.rotation.y = rotY;
+    div.material = bikeDivMat;
+
+    const steps = 12;
+    for (let d = 0; d < steps; d++) {
+      const f = (d + 0.5) / steps - 0.5;
+      const dirZ = Math.cos(rotY);
+      const dirX = Math.sin(rotY);
+      const dash = MeshBuilder.CreateBox(`dmDash_${islandSlug}_${ei}_${d}`, { width: 0.24, height: 0.062, depth: 2.6 }, scene);
+      dash.position = new Vector3(ex + nx * 0.8 + dirX * f * (edgeLen - 8), 0.031, ez + nz * 0.8 + dirZ * f * (edgeLen - 8));
+      dash.rotation.y = rotY;
+      dash.material = dashMat;
+    }
+  });
+
+  // 4 Mobile-Legends style glowing corner junction medallions at (±66, 0) & (0, ±66)
+  for (const [cx, cz] of [
+    [0, cornerD],
+    [cornerD, 0],
+    [0, -cornerD],
+    [-cornerD, 0],
+  ] as [number, number][]) {
+    const pad = MeshBuilder.CreateCylinder(`dmPad_${islandSlug}_${cx}_${cz}`, { diameter: 9.8, height: 0.065, tessellation: 8 }, scene);
+    pad.position = new Vector3(cx, 0.028, cz);
+    pad.material = roadMat;
+    pad.receiveShadows = true;
+
+    const ring = MeshBuilder.CreateTorus(`dmRing_${islandSlug}_${cx}_${cz}`, { diameter: 8.6, thickness: 0.22, tessellation: 16 }, scene);
+    ring.position = new Vector3(cx, 0.055, cz);
+    ring.material = accentMat;
+  }
+}
+
+function buildNightFireworksFestival(
+  scene: Scene,
+  islandSlug: string,
+  islandRadius: number,
+  customAnimators: ((dt: number, timeAcc: number) => void)[],
+) {
+  const palette = ['#F43F5E', '#FACC15', '#38BDF8', '#A855F7', '#10B981', '#FB923C'];
+  const fireworkCount = 6;
+  const starCount = 14;
+
+  const dirVecs: Vector3[] = [];
+  for (let s = 0; s < starCount; s++) {
+    const phi = Math.acos(1 - (2 * (s + 0.5)) / starCount);
+    const theta = Math.PI * (1 + Math.sqrt(5)) * s;
+    dirVecs.push(new Vector3(Math.sin(phi) * Math.cos(theta), Math.cos(phi), Math.sin(phi) * Math.sin(theta)));
+  }
+
+  for (let i = 0; i < fireworkCount; i++) {
+    const ang = (i / fireworkCount) * Math.PI * 2 + 0.35;
+    const rad = islandRadius * (0.48 + (i % 2) * 0.2);
+    const lx = Math.cos(ang) * rad;
+    const lz = Math.sin(ang) * rad;
+    const peakY = 27 + (i % 3) * 6.5;
+    const cycleSec = 4.6 + (i % 3) * 0.75;
+    const offsetSec = i * 1.15;
+    const colHex = palette[i % palette.length];
+    const col2Hex = palette[(i + 2) % palette.length];
+
+    const fwMat = mat(scene, `fwMat_${islandSlug}_${i}`, colHex, colHex);
+    const fwMat2 = mat(scene, `fwMat2_${islandSlug}_${i}`, col2Hex, col2Hex);
+    fwMat.disableLighting = true;
+    fwMat2.disableLighting = true;
+
+    const rocket = MeshBuilder.CreateSphere(`fwRkt_${islandSlug}_${i}`, { diameter: 0.55, segments: 6 }, scene);
+    rocket.material = fwMat;
+    rocket.isPickable = false;
+
+    const stars: Mesh[] = [];
+    for (let s = 0; s < starCount; s++) {
+      const star = MeshBuilder.CreateSphere(`fwStar_${islandSlug}_${i}_${s}`, { diameter: 0.65, segments: 6 }, scene);
+      star.material = s % 2 === 0 ? fwMat : fwMat2;
+      star.isPickable = false;
+      stars.push(star);
+    }
+
+    customAnimators.push((_dt, timeAcc) => {
+      const t = ((timeAcc + offsetSec) % cycleSec) / cycleSec; // 0..1
+      if (t < 0.34) {
+        // Rising rocket streak
+        const riseP = t / 0.34;
+        const ease = 1 - (1 - riseP) * (1 - riseP);
+        rocket.isVisible = true;
+        rocket.position.set(lx, 1.5 + ease * (peakY - 1.5), lz);
+        const rs = 0.8 + Math.sin(timeAcc * 22) * 0.2;
+        rocket.scaling.set(rs, rs * 1.9, rs);
+        for (let s = 0; s < starCount; s++) stars[s].isVisible = false;
+      } else if (t < 0.88) {
+        // Starburst explosion & glittering fall
+        rocket.isVisible = false;
+        const burstP = (t - 0.34) / 0.54;
+        const spread = 11.5 * Math.sin(burstP * Math.PI * 0.52);
+        const dropY = burstP * burstP * 5.2;
+        const fadeScale = Math.max(0.05, 1.25 * (1 - burstP * 0.88));
+        for (let s = 0; s < starCount; s++) {
+          const d = dirVecs[s];
+          const st = stars[s];
+          st.isVisible = true;
+          st.position.set(lx + d.x * spread, peakY + d.y * spread - dropY, lz + d.z * spread);
+          st.scaling.setAll(fadeScale);
+        }
+      } else {
+        rocket.isVisible = false;
+        for (let s = 0; s < starCount; s++) stars[s].isVisible = false;
+      }
+    });
+  }
+}
+
+interface FountainVariantConfig {
+  tiersCount: number;
+  basinTess: number;
+  basinRotY: number;
+  artifact:
+    | 'star_crest'
+    | 'globe_book'
+    | 'open_book'
+    | 'abacus_cube'
+    | 'logic_prism'
+    | 'compass_leaf'
+    | 'peace_lotus'
+    | 'master_crown'
+    | 'orbital_rocket'
+    | 'champion_trophy'
+    | 'aero_wing'
+    | 'galaxy_star';
+  titleId: string;
+  titleEn: string;
+}
+
+const FOUNTAIN_VARIANTS: Record<string, FountainVariantConfig> = {
+  'smile-central': {
+    tiersCount: 4,
+    basinTess: 28,
+    basinRotY: 0,
+    artifact: 'star_crest',
+    titleId: 'AIR MANCUR BINTANG HARAPAN · 4 TINGKAT',
+    titleEn: 'STAR OF HOPE FOUNTAIN · 4 TIERS',
+  },
+  'english-island': {
+    tiersCount: 3,
+    basinTess: 28,
+    basinRotY: 0,
+    artifact: 'globe_book',
+    titleId: 'AIR MANCUR GLOBE INGGRIS · 3 TINGKAT',
+    titleEn: 'GLOBAL ENGLISH FOUNTAIN · 3 TIERS',
+  },
+  'literacy-island': {
+    tiersCount: 3,
+    basinTess: 24,
+    basinRotY: 0,
+    artifact: 'open_book',
+    titleId: 'AIR MANCUR PUSTAKA · 3 TINGKAT',
+    titleEn: 'LIBRARY SCROLL FOUNTAIN · 3 TIERS',
+  },
+  'numeracy-island': {
+    tiersCount: 4,
+    basinTess: 8,
+    basinRotY: Math.PI / 8,
+    artifact: 'abacus_cube',
+    titleId: 'AIR MANCUR KUBUS NUMERASI · 4 TINGKAT',
+    titleEn: 'NUMERACY CUBE FOUNTAIN · 4 TIERS',
+  },
+  'hots-island': {
+    tiersCount: 5,
+    basinTess: 4,
+    basinRotY: 0,
+    artifact: 'logic_prism',
+    titleId: 'AIR MANCUR KRISTAL LOGIKA · 5 TINGKAT',
+    titleEn: 'HOTS CRYSTAL FOUNTAIN · 5 TIERS',
+  },
+  'life-skill-island': {
+    tiersCount: 3,
+    basinTess: 8,
+    basinRotY: 0,
+    artifact: 'compass_leaf',
+    titleId: 'AIR MANCUR KOMPAS KARYA · 3 TINGKAT',
+    titleEn: 'LIFE COMPASS FOUNTAIN · 3 TIERS',
+  },
+  'harmony-island': {
+    tiersCount: 4,
+    basinTess: 12,
+    basinRotY: 0,
+    artifact: 'peace_lotus',
+    titleId: 'AIR MANCUR TERATAI HARMONI · 4 TINGKAT',
+    titleEn: 'HARMONY LOTUS FOUNTAIN · 4 TIERS',
+  },
+  'master-island': {
+    tiersCount: 5,
+    basinTess: 8,
+    basinRotY: Math.PI / 8,
+    artifact: 'master_crown',
+    titleId: 'AIR MANCUR MAHKOTA MASTER · 5 TINGKAT',
+    titleEn: 'MASTER CROWN FOUNTAIN · 5 TIERS',
+  },
+  'innovation-island': {
+    tiersCount: 4,
+    basinTess: 4,
+    basinRotY: 0,
+    artifact: 'orbital_rocket',
+    titleId: 'AIR MANCUR ROKET INOVASI · 4 TINGKAT',
+    titleEn: 'INNOVATION ROCKET FOUNTAIN · 4 TIERS',
+  },
+  'summit-island': {
+    tiersCount: 5,
+    basinTess: 10,
+    basinRotY: 0,
+    artifact: 'champion_trophy',
+    titleId: 'AIR MANCUR PIALA PUNCAK · 5 TINGKAT',
+    titleEn: 'SUMMIT TROPHY FOUNTAIN · 5 TIERS',
+  },
+  'bonus-sky-arena': {
+    tiersCount: 2,
+    basinTess: 4,
+    basinRotY: Math.PI / 4,
+    artifact: 'aero_wing',
+    titleId: 'AIR MANCUR SAYAP LANGIT · 2 TINGKAT',
+    titleEn: 'SKY WING FOUNTAIN · 2 TIERS',
+  },
+  'bonus-galaxy-festival': {
+    tiersCount: 5,
+    basinTess: 4,
+    basinRotY: Math.PI / 4,
+    artifact: 'galaxy_star',
+    titleId: 'AIR MANCUR GALAKSI BINTANG · 5 TINGKAT',
+    titleEn: 'GALAXY STAR FOUNTAIN · 5 TIERS',
+  },
+};
+
 function buildCenterFourTierFountain(
   scene: Scene,
   islandSlug: string,
@@ -2586,6 +3528,7 @@ function buildCenterFourTierFountain(
   const root = new TransformNode(`centerFountain_${islandSlug}`, scene);
   root.position = new Vector3(0, 0, 0);
 
+  const variant = FOUNTAIN_VARIANTS[islandSlug] || FOUNTAIN_VARIANTS['smile-central'];
   const fCol = getIslandVisualTheme(islandSlug).fountainColors;
   const stoneLight = mat(scene, `cfStoneL_${islandSlug}`, '#F1F5F9');
   const stoneMid = mat(scene, `cfStoneM_${islandSlug}`, '#CBD5E1');
@@ -2594,135 +3537,348 @@ function buildCenterFourTierFountain(
   const plumeMat = mat(scene, `cfPlume_${islandSlug}`, fCol.plume, fCol.water, 0.85);
   const goldMat = mat(scene, `cfGold_${islandSlug}`, '#FACC15', '#CA8A04');
 
-  // Stone circular plaza apron inside the central circular road (R <= 10.2)
-  const plazaBase = MeshBuilder.CreateCylinder(`cfPlaza_${islandSlug}`, { diameter: 20.4, height: 0.1, tessellation: 32 }, scene);
+  // Stone plaza apron inside the central circular road (R <= 10.2)
+  const plazaBase = MeshBuilder.CreateCylinder(
+    `cfPlaza_${islandSlug}`,
+    { diameter: 20.4, height: 0.1, tessellation: variant.basinTess === 4 ? 4 : 32 },
+    scene,
+  );
   plazaBase.position.y = 0.025;
+  plazaBase.rotation.y = variant.basinRotY;
   plazaBase.material = mat(scene, `cfPlazaM_${islandSlug}`, fCol.plaza);
   plazaBase.receiveShadows = true;
   plazaBase.parent = root;
 
-  // Main ground-level circular fountain pool basin (outer radius 5.1m)
-  const poolBase = MeshBuilder.CreateCylinder(`cfPoolBase_${islandSlug}`, { diameter: 10.0, height: 0.46, tessellation: 28 }, scene);
+  // Main ground-level fountain pool basin (outer radius ~5m)
+  const poolBase = MeshBuilder.CreateCylinder(
+    `cfPoolBase_${islandSlug}`,
+    { diameter: 9.8, height: 0.46, tessellation: variant.basinTess },
+    scene,
+  );
   poolBase.position.y = 0.23;
+  poolBase.rotation.y = variant.basinRotY;
   poolBase.material = stoneLight;
   poolBase.receiveShadows = true;
   poolBase.parent = root;
   shadow.addShadowCaster(poolBase);
 
-  const poolRim = MeshBuilder.CreateTorus(`cfPoolRim_${islandSlug}`, { diameter: 9.8, thickness: 0.48, tessellation: 28 }, scene);
-  poolRim.position.y = 0.56;
-  poolRim.material = stoneMid;
+  const poolRim = MeshBuilder.CreateTorus(
+    `cfPoolRim_${islandSlug}`,
+    { diameter: 9.5, thickness: 0.44, tessellation: Math.max(8, variant.basinTess) },
+    scene,
+  );
+  poolRim.position.y = 0.54;
+  poolRim.rotation.y = variant.basinRotY;
+  poolRim.material = stoneTrim;
   poolRim.parent = root;
 
-  const poolWater = MeshBuilder.CreateCylinder(`cfPoolWater_${islandSlug}`, { diameter: 9.1, height: 0.14, tessellation: 28 }, scene);
+  const poolWater = MeshBuilder.CreateCylinder(
+    `cfPoolWater_${islandSlug}`,
+    { diameter: 8.85, height: 0.14, tessellation: variant.basinTess },
+    scene,
+  );
   poolWater.position.y = 0.48;
+  poolWater.rotation.y = variant.basinRotY;
   poolWater.material = waterMat;
   poolWater.parent = root;
 
-  // 4-Tier Cascading Circular Fountain Bowls centered strictly at (0, 0)
-  const tiers: { y: number; bowlDiam: number; colDiam: number; colH: number; waterDiam: number }[] = [
-    { y: 1.25, bowlDiam: 7.0, colDiam: 2.3, colH: 0.85, waterDiam: 6.4 },
-    { y: 2.35, bowlDiam: 4.9, colDiam: 1.65, colH: 1.05, waterDiam: 4.35 },
-    { y: 3.4, bowlDiam: 3.15, colDiam: 1.15, colH: 1.0, waterDiam: 2.65 },
-    { y: 4.35, bowlDiam: 1.75, colDiam: 0.78, colH: 0.9, waterDiam: 1.35 },
-  ];
+  // Varied N-Tier Cascading Fountain Bowls (2 to 5 tiers per island)
+  const allTiers: { y: number; bowlDiam: number; colDiam: number; colH: number; waterDiam: number }[] = [];
+  for (let idx = 0; idx < variant.tiersCount; idx++) {
+    const frac = idx / Math.max(1, variant.tiersCount - 1);
+    const bowlDiam = 7.2 - frac * 5.0;
+    allTiers.push({
+      y: 1.2 + idx * 0.96,
+      bowlDiam,
+      colDiam: 2.35 - frac * 1.45,
+      colH: idx === 0 ? 0.85 : 0.95,
+      waterDiam: bowlDiam * 0.88,
+    });
+  }
 
   const tierWaterRings: Mesh[] = [];
   const tierStreams: Mesh[] = [];
-  tiers.forEach((t, idx) => {
+  allTiers.forEach((t, idx) => {
     const col = MeshBuilder.CreateCylinder(
       `cfCol_${islandSlug}_${idx}`,
-      { diameter: t.colDiam, height: t.colH, tessellation: 16 },
+      { diameter: t.colDiam, height: t.colH, tessellation: Math.min(16, Math.max(6, variant.basinTess)) },
       scene,
     );
     col.position.y = t.y - t.colH / 2;
+    col.rotation.y = variant.basinRotY;
     col.material = stoneMid;
     col.parent = root;
     shadow.addShadowCaster(col);
 
     const bowl = MeshBuilder.CreateCylinder(
       `cfBowl_${islandSlug}_${idx}`,
-      { diameterTop: t.bowlDiam, diameterBottom: t.bowlDiam * 0.62, height: 0.34, tessellation: 24 },
+      { diameterTop: t.bowlDiam, diameterBottom: t.bowlDiam * 0.62, height: 0.32, tessellation: variant.basinTess },
       scene,
     );
     bowl.position.y = t.y;
+    bowl.rotation.y = variant.basinRotY;
     bowl.material = stoneLight;
     bowl.parent = root;
     shadow.addShadowCaster(bowl);
 
     const rimBand = MeshBuilder.CreateTorus(
       `cfTierRim_${islandSlug}_${idx}`,
-      { diameter: t.bowlDiam * 0.98, thickness: 0.14, tessellation: 24 },
+      { diameter: t.bowlDiam * 0.96, thickness: 0.13, tessellation: Math.max(8, variant.basinTess) },
       scene,
     );
-    rimBand.position.y = t.y + 0.17;
+    rimBand.position.y = t.y + 0.16;
+    rimBand.rotation.y = variant.basinRotY;
     rimBand.material = stoneTrim;
     rimBand.parent = root;
 
     const wDisc = MeshBuilder.CreateCylinder(
       `cfTierW_${islandSlug}_${idx}`,
-      { diameter: t.waterDiam, height: 0.08, tessellation: 22 },
+      { diameter: t.waterDiam, height: 0.08, tessellation: variant.basinTess },
       scene,
     );
-    wDisc.position.y = t.y + 0.16;
+    wDisc.position.y = t.y + 0.15;
+    wDisc.rotation.y = variant.basinRotY;
     wDisc.material = waterMat;
     wDisc.isPickable = false;
     wDisc.parent = root;
     tierWaterRings.push(wDisc);
 
-    // Translucent falling water curtain around the rim down into the basin below
-    const curtainH = idx === 0 ? 0.72 : 0.95;
+    const curtainH = idx === 0 ? 0.7 : 0.88;
     const cascade = MeshBuilder.CreateCylinder(
       `cfCasc_${islandSlug}_${idx}`,
-      { diameterTop: t.waterDiam * 0.97, diameterBottom: t.waterDiam * 1.03, height: curtainH, tessellation: 20 },
+      { diameterTop: t.waterDiam * 0.97, diameterBottom: t.waterDiam * 1.03, height: curtainH, tessellation: Math.max(8, variant.basinTess) },
       scene,
     );
     cascade.position.y = t.y - curtainH / 2 + 0.06;
+    cascade.rotation.y = variant.basinRotY;
     cascade.material = plumeMat;
     cascade.isPickable = false;
     cascade.parent = root;
     tierStreams.push(cascade);
   });
 
-  // Top Golden Nozzle + Dynamic Vertical Fountain Plume
+  const topTierY = allTiers[allTiers.length - 1].y;
+
+  // Golden Statue Pedestal + Side Water Jet Plumes
   const spire = MeshBuilder.CreateCylinder(
     `cfSpire_${islandSlug}`,
-    { diameterTop: 0.16, diameterBottom: 0.42, height: 0.78, tessellation: 12 },
+    { diameterTop: 0.62, diameterBottom: 0.92, height: 0.9, tessellation: 12 },
     scene,
   );
-  spire.position.y = 4.78;
+  spire.position.y = topTierY + 0.55;
   spire.material = goldMat;
   spire.parent = root;
 
-  const topPlume = MeshBuilder.CreateCylinder(
-    `cfTopPlume_${islandSlug}`,
-    { diameterTop: 0.52, diameterBottom: 0.18, height: 1.55, tessellation: 12 },
-    scene,
-  );
-  topPlume.position.y = 5.65;
-  topPlume.material = plumeMat;
-  topPlume.isPickable = false;
-  topPlume.parent = root;
+  const sidePlumes: Mesh[] = [];
+  for (let j = 0; j < 4; j++) {
+    const ja = (j * Math.PI) / 2;
+    const sp = MeshBuilder.CreateCylinder(
+      `cfSideJet_${islandSlug}_${j}`,
+      { diameterTop: 0.28, diameterBottom: 0.12, height: 1.1, tessellation: 8 },
+      scene,
+    );
+    sp.position = new Vector3(Math.cos(ja) * 0.95, topTierY + 0.58, Math.sin(ja) * 0.95);
+    sp.rotation.z = -Math.cos(ja) * 0.25;
+    sp.rotation.x = Math.sin(ja) * 0.25;
+    sp.material = plumeMat;
+    sp.isPickable = false;
+    sp.parent = root;
+    sidePlumes.push(sp);
+  }
 
-  const topCrown = MeshBuilder.CreateSphere(`cfTopCrown_${islandSlug}`, { diameter: 0.88, segments: 8 }, scene);
-  topCrown.position.y = 6.38;
-  topCrown.material = plumeMat;
-  topCrown.isPickable = false;
-  topCrown.parent = root;
+  // Unique Sculpted Island Statue / Artifact / Symbol on Top of the Fountain
+  const artNode = new TransformNode(`cfArt_${islandSlug}`, scene);
+  const artBaseY = topTierY + 1.55;
+  artNode.position.y = artBaseY;
+  artNode.parent = root;
+
+  const accentEmissive = mat(scene, `cfArtAcc_${islandSlug}`, fCol.trim, fCol.water);
+  const whiteArt = mat(scene, `cfArtW_${islandSlug}`, '#FFFFFF');
+  const darkArt = mat(scene, `cfArtD_${islandSlug}`, '#1E293B');
+
+  switch (variant.artifact) {
+    case 'star_crest': {
+      for (let i = 0; i < 3; i++) {
+        const bar = MeshBuilder.CreateBox(`cfStarB_${islandSlug}_${i}`, { width: 1.75, height: 0.42, depth: 0.34 }, scene);
+        bar.rotation.z = (i * Math.PI) / 3;
+        bar.material = goldMat;
+        bar.parent = artNode;
+      }
+      const halo = MeshBuilder.CreateTorus(`cfStarH_${islandSlug}`, { diameter: 2.25, thickness: 0.16, tessellation: 20 }, scene);
+      halo.material = accentEmissive;
+      halo.parent = artNode;
+      break;
+    }
+    case 'globe_book': {
+      const globe = MeshBuilder.CreateSphere(`cfGlobe_${islandSlug}`, { diameter: 1.55, segments: 12 }, scene);
+      globe.position.y = 0.25;
+      globe.material = accentEmissive;
+      globe.parent = artNode;
+      const ring = MeshBuilder.CreateTorus(`cfGlRing_${islandSlug}`, { diameter: 2.0, thickness: 0.12, tessellation: 18 }, scene);
+      ring.rotation.x = 0.6;
+      ring.position.y = 0.25;
+      ring.material = goldMat;
+      ring.parent = artNode;
+      break;
+    }
+    case 'open_book': {
+      const lp = MeshBuilder.CreateBox(`cfBkL_${islandSlug}`, { width: 1.05, height: 0.18, depth: 1.35 }, scene);
+      lp.position = new Vector3(-0.48, 0.15, 0);
+      lp.rotation.z = 0.32;
+      lp.material = whiteArt;
+      lp.parent = artNode;
+      const rp = MeshBuilder.CreateBox(`cfBkR_${islandSlug}`, { width: 1.05, height: 0.18, depth: 1.35 }, scene);
+      rp.position = new Vector3(0.48, 0.15, 0);
+      rp.rotation.z = -0.32;
+      rp.material = whiteArt;
+      rp.parent = artNode;
+      const quill = MeshBuilder.CreateCylinder(`cfQuill_${islandSlug}`, { diameterTop: 0.08, diameterBottom: 0.26, height: 1.5, tessellation: 8 }, scene);
+      quill.position = new Vector3(0.25, 0.72, 0);
+      quill.rotation.z = -0.35;
+      quill.material = goldMat;
+      quill.parent = artNode;
+      break;
+    }
+    case 'abacus_cube': {
+      const cube = MeshBuilder.CreateBox(`cfCube_${islandSlug}`, { size: 1.3 }, scene);
+      cube.rotation.set(0.45, 0.6, 0.25);
+      cube.position.y = 0.2;
+      cube.material = goldMat;
+      cube.parent = artNode;
+      const orb = MeshBuilder.CreateTorus(`cfCubeRing_${islandSlug}`, { diameter: 2.1, thickness: 0.14, tessellation: 18 }, scene);
+      orb.rotation.x = Math.PI / 3;
+      orb.position.y = 0.2;
+      orb.material = accentEmissive;
+      orb.parent = artNode;
+      break;
+    }
+    case 'logic_prism': {
+      const topCone = MeshBuilder.CreateCylinder(`cfPrismT_${islandSlug}`, { diameterTop: 0.05, diameterBottom: 1.35, height: 1.3, tessellation: 6 }, scene);
+      topCone.position.y = 0.65;
+      topCone.material = accentEmissive;
+      topCone.parent = artNode;
+      const botCone = MeshBuilder.CreateCylinder(`cfPrismB_${islandSlug}`, { diameterTop: 1.35, diameterBottom: 0.05, height: 0.9, tessellation: 6 }, scene);
+      botCone.position.y = -0.45;
+      botCone.material = goldMat;
+      botCone.parent = artNode;
+      break;
+    }
+    case 'compass_leaf': {
+      const dial = MeshBuilder.CreateCylinder(`cfCompD_${islandSlug}`, { diameter: 1.65, height: 0.24, tessellation: 16 }, scene);
+      dial.rotation.x = Math.PI / 2;
+      dial.position.y = 0.25;
+      dial.material = goldMat;
+      dial.parent = artNode;
+      const needle = MeshBuilder.CreateBox(`cfCompN_${islandSlug}`, { width: 0.26, height: 1.85, depth: 0.34 }, scene);
+      needle.position.y = 0.25;
+      needle.material = accentEmissive;
+      needle.parent = artNode;
+      break;
+    }
+    case 'peace_lotus': {
+      for (let p = 0; p < 6; p++) {
+        const pa = (p / 6) * Math.PI * 2;
+        const petal = MeshBuilder.CreateBox(`cfLotP_${islandSlug}_${p}`, { width: 0.48, height: 0.92, depth: 0.22 }, scene);
+        petal.position = new Vector3(Math.cos(pa) * 0.62, 0.15, Math.sin(pa) * 0.62);
+        petal.rotation.y = -pa;
+        petal.rotation.z = -0.45;
+        petal.material = p % 2 === 0 ? accentEmissive : whiteArt;
+        petal.parent = artNode;
+      }
+      const pearl = MeshBuilder.CreateSphere(`cfLotCore_${islandSlug}`, { diameter: 0.85, segments: 10 }, scene);
+      pearl.position.y = 0.45;
+      pearl.material = goldMat;
+      pearl.parent = artNode;
+      break;
+    }
+    case 'master_crown': {
+      const band = MeshBuilder.CreateCylinder(`cfCrBand_${islandSlug}`, { diameterTop: 1.65, diameterBottom: 1.35, height: 0.65, tessellation: 10 }, scene);
+      band.position.y = 0.05;
+      band.material = goldMat;
+      band.parent = artNode;
+      for (let s = 0; s < 5; s++) {
+        const sa = (s / 5) * Math.PI * 2;
+        const spike = MeshBuilder.CreateCylinder(`cfCrSp_${islandSlug}_${s}`, { diameterTop: 0.08, diameterBottom: 0.35, height: 0.85, tessellation: 6 }, scene);
+        spike.position = new Vector3(Math.cos(sa) * 0.68, 0.65, Math.sin(sa) * 0.68);
+        spike.material = accentEmissive;
+        spike.parent = artNode;
+      }
+      break;
+    }
+    case 'orbital_rocket': {
+      const body = MeshBuilder.CreateCylinder(`cfRktB_${islandSlug}`, { diameter: 0.68, height: 1.55, tessellation: 10 }, scene);
+      body.position.y = 0.2;
+      body.material = whiteArt;
+      body.parent = artNode;
+      const nose = MeshBuilder.CreateCylinder(`cfRktN_${islandSlug}`, { diameterTop: 0.06, diameterBottom: 0.68, height: 0.72, tessellation: 10 }, scene);
+      nose.position.y = 1.32;
+      nose.material = accentEmissive;
+      nose.parent = artNode;
+      const orbRing = MeshBuilder.CreateTorus(`cfRktO_${islandSlug}`, { diameter: 1.9, thickness: 0.12, tessellation: 18 }, scene);
+      orbRing.rotation.x = 0.75;
+      orbRing.position.y = 0.3;
+      orbRing.material = goldMat;
+      orbRing.parent = artNode;
+      break;
+    }
+    case 'champion_trophy': {
+      const cup = MeshBuilder.CreateCylinder(`cfCup_${islandSlug}`, { diameterTop: 1.65, diameterBottom: 0.65, height: 1.25, tessellation: 14 }, scene);
+      cup.position.y = 0.3;
+      cup.material = goldMat;
+      cup.parent = artNode;
+      const flame = MeshBuilder.CreateSphere(`cfCupF_${islandSlug}`, { diameter: 0.82, segments: 8 }, scene);
+      flame.position.y = 1.1;
+      flame.scaling.y = 1.4;
+      flame.material = accentEmissive;
+      flame.parent = artNode;
+      break;
+    }
+    case 'aero_wing': {
+      const core = MeshBuilder.CreateCylinder(`cfAeroC_${islandSlug}`, { diameterTop: 0.3, diameterBottom: 0.55, height: 1.45, tessellation: 10 }, scene);
+      core.rotation.x = Math.PI / 2;
+      core.position.y = 0.25;
+      core.material = darkArt;
+      core.parent = artNode;
+      for (const sx of [-1, 1]) {
+        const wing = MeshBuilder.CreateBox(`cfAeroW_${islandSlug}_${sx}`, { width: 1.45, height: 0.14, depth: 0.68 }, scene);
+        wing.position = new Vector3(sx * 0.82, 0.35, 0);
+        wing.rotation.z = sx * 0.28;
+        wing.material = accentEmissive;
+        wing.parent = artNode;
+      }
+      break;
+    }
+    case 'galaxy_star':
+    default: {
+      const core = MeshBuilder.CreateSphere(`cfGalC_${islandSlug}`, { diameter: 1.15, segments: 10 }, scene);
+      core.position.y = 0.3;
+      core.material = goldMat;
+      core.parent = artNode;
+      for (const tilt of [0.55, -0.55]) {
+        const gRing = MeshBuilder.CreateTorus(`cfGalR_${islandSlug}_${tilt}`, { diameter: 2.25, thickness: 0.14, tessellation: 20 }, scene);
+        gRing.rotation.x = tilt;
+        gRing.rotation.z = tilt * 0.6;
+        gRing.position.y = 0.3;
+        gRing.material = accentEmissive;
+        gRing.parent = artNode;
+      }
+      break;
+    }
+  }
 
   const plaque = makeSignPlane(
     scene,
     `cfSign_${islandSlug}`,
-    isEng ? 'CENTRAL FOUNTAIN · 4 TIERS' : 'AIR MANCUR 4 TINGKAT · PUSAT PULAU',
+    isEng ? variant.titleEn : variant.titleId,
     fCol.signBg,
     '#FFFFFF',
-    4.2,
+    4.6,
     0.72,
   );
-  plaque.position = new Vector3(0, 7.35, 0);
+  plaque.position = new Vector3(0, artBaseY + 2.15, 0);
   plaque.parent = root;
 
-  // 4 diagonal park benches + flower planter beds around R = 6.9 (keeping cardinal paths open for spawn/crosswalks)
+  // 4 diagonal park benches + flower planter beds around R = 7.0
   const benchWood = mat(scene, `cfBenchW_${islandSlug}`, '#92400E');
   const benchLeg = mat(scene, `cfBenchL_${islandSlug}`, '#334155');
   for (let i = 0; i < 4; i++) {
@@ -2752,7 +3908,6 @@ function buildCenterFourTierFountain(
       leg.parent = bench;
     }
 
-    // Small circular flower planter beside each bench
     const flAng = ang + 0.29;
     buildFlowerPlanterBed(
       scene,
@@ -2764,20 +3919,19 @@ function buildCenterFourTierFountain(
     );
   }
 
-  // Solid pool colliders (inner core + overlapping axis boxes) so players/NPCs stay dry on the promenade
   platforms.push(
     { id: `cf_col_main_${islandSlug}`, minX: -4.65, maxX: 4.65, minZ: -4.65, maxZ: 4.65, minY: 0, topY: 1.6 },
     { id: `cf_col_ns_${islandSlug}`, minX: -3.2, maxX: 3.2, minZ: -5.15, maxZ: 5.15, minY: 0, topY: 1.4 },
     { id: `cf_col_ew_${islandSlug}`, minX: -5.15, maxX: 5.15, minZ: -3.2, maxZ: 3.2, minY: 0, topY: 1.4 },
   );
 
-  customAnimators.push((_dt, timeAcc) => {
-    const pulse = 1 + Math.sin(timeAcc * 5.2) * 0.12;
-    topPlume.scaling.y = pulse;
-    topPlume.position.y = 5.65 + (pulse - 1) * 0.45;
-    topCrown.position.y = 6.38 + Math.sin(timeAcc * 5.2) * 0.18;
-    const crownScale = 0.92 + Math.sin(timeAcc * 6.5) * 0.14;
-    topCrown.scaling.set(crownScale, crownScale * 0.72, crownScale);
+  customAnimators.push((dt, timeAcc) => {
+    artNode.rotation.y += dt * 0.95;
+    artNode.position.y = artBaseY + Math.sin(timeAcc * 2.6) * 0.14;
+    sidePlumes.forEach((sp, j) => {
+      const pulse = 0.85 + Math.sin(timeAcc * 5.6 + j * 0.8) * 0.22;
+      sp.scaling.y = pulse;
+    });
     poolWater.position.y = 0.48 + Math.sin(timeAcc * 2.4) * 0.02;
     tierStreams.forEach((s, idx) => {
       const ripple = 0.98 + Math.sin(timeAcc * 4.5 + idx * 0.9) * 0.035;
@@ -2785,7 +3939,7 @@ function buildCenterFourTierFountain(
       s.scaling.z = ripple;
     });
     tierWaterRings.forEach((w, idx) => {
-      w.position.y = tiers[idx].y + 0.16 + Math.sin(timeAcc * 3.1 + idx) * 0.015;
+      w.position.y = allTiers[idx].y + 0.15 + Math.sin(timeAcc * 3.1 + idx) * 0.015;
     });
   });
 
@@ -2833,6 +3987,8 @@ function buildDriveableVehicleMesh(
   shadow: ShadowGenerator,
   isEng = false,
   theme?: IslandVisualTheme,
+  carShape: 'sedan' | 'suv' | 'sport' | 'cyber' = 'sedan',
+  variantIdx = 0,
 ): { node: TransformNode; wheels: Mesh[]; seatOffsetY: number; speed: number; label: string } {
   const root = new TransformNode(`veh_${id}`, scene);
   const wheels: Mesh[] = [];
@@ -2995,6 +4151,18 @@ function buildDriveableVehicleMesh(
     frontLamp.material = mat(scene, `vBikeLM_${id}`, '#FEF9C3', '#FDE047');
     frontLamp.parent = root;
 
+    if (variantIdx % 3 === 1) {
+      const basket = MeshBuilder.CreateBox(`vBikeBask_${id}`, { width: 0.36, height: 0.22, depth: 0.26 }, scene);
+      basket.position = new Vector3(0, 0.9, 0.52);
+      basket.material = mat(scene, `vBikeBaskM_${id}`, '#D97706');
+      basket.parent = root;
+    } else if (variantIdx % 3 === 2) {
+      const rack = MeshBuilder.CreateBox(`vBikeRack_${id}`, { width: 0.26, height: 0.06, depth: 0.44 }, scene);
+      rack.position = new Vector3(0, 0.76, -0.62);
+      rack.material = chromeMat;
+      rack.parent = root;
+    }
+
     shadow.addShadowCaster(topTube);
     return { node: root, wheels, seatOffsetY: 0.44, speed: 12.5, label: isEng ? 'Bicycle' : 'Sepeda Santai' };
   }
@@ -3024,6 +4192,13 @@ function buildDriveableVehicleMesh(
     bar.position = new Vector3(0, 1.18, 0.48);
     bar.material = mat(scene, `vBarM_${id}`, theme?.scooterBarHex || '#0EA5E9');
     bar.parent = root;
+
+    if (variantIdx % 2 === 1) {
+      const glowTrim = MeshBuilder.CreateBox(`vScootGlow_${id}`, { width: 0.5, height: 0.06, depth: 1.24 }, scene);
+      glowTrim.position = new Vector3(0, 0.21, 0);
+      glowTrim.material = mat(scene, `vScootGlowM_${id}`, theme?.scooterBarHex || '#38BDF8', theme?.scooterBarHex || '#38BDF8');
+      glowTrim.parent = root;
+    }
     shadow.addShadowCaster(deck);
     return { node: root, wheels, seatOffsetY: 0.34, speed: 14.5, label: isEng ? 'Electric Scooter' : 'Skuter Listrik' };
   }
@@ -3148,96 +4323,231 @@ function buildDriveableVehicleMesh(
     muffler.material = chromeMat;
     muffler.parent = root;
 
+    if (variantIdx % 3 === 1) {
+      const visor = MeshBuilder.CreateBox(`vMotoVis_${id}`, { width: 0.42, height: 0.34, depth: 0.06 }, scene);
+      visor.position = new Vector3(0, 1.25, 0.62);
+      visor.rotation.x = -0.35;
+      visor.material = mat(scene, `vMotoVisM_${id}`, '#38BDF8', '#0EA5E9', 0.55);
+      visor.parent = root;
+    } else if (variantIdx % 3 === 2) {
+      const topBox = MeshBuilder.CreateBox(`vMotoBox_${id}`, { width: 0.42, height: 0.28, depth: 0.38 }, scene);
+      topBox.position = new Vector3(0, 0.96, -0.88);
+      topBox.material = bodyMat;
+      topBox.parent = root;
+    }
+
     shadow.addShadowCaster(tank);
     return { node: root, wheels, seatOffsetY: 0.46, speed: 18.5, label: isEng ? 'Motorbike' : 'Sepeda Motor' };
   }
 
-  // Detailed Normal Sedan with unmistakable protruding front engine hood ("kepala mobil"), cabin & rear trunk
-  addDetailedWheel(scene, root, `v_${id}`, wheels, -0.96, 0.35, 1.18, 0.7, 0.26);
-  addDetailedWheel(scene, root, `v_${id}`, wheels, 0.96, 0.35, 1.18, 0.7, 0.26);
-  addDetailedWheel(scene, root, `v_${id}`, wheels, -0.96, 0.35, -1.14, 0.7, 0.26);
-  addDetailedWheel(scene, root, `v_${id}`, wheels, 0.96, 0.35, -1.14, 0.7, 0.26);
+  // Varied 4-wheel car shapes per island: sedan, suv, sport, cyber
+  const wheelDiam = carShape === 'suv' ? 0.82 : carShape === 'sport' ? 0.66 : 0.7;
+  const wheelY = wheelDiam * 0.5;
+  addDetailedWheel(scene, root, `v_${id}`, wheels, -0.96, wheelY, 1.18, wheelDiam, 0.26);
+  addDetailedWheel(scene, root, `v_${id}`, wheels, 0.96, wheelY, 1.18, wheelDiam, 0.26);
+  addDetailedWheel(scene, root, `v_${id}`, wheels, -0.96, wheelY, -1.14, wheelDiam, 0.26);
+  addDetailedWheel(scene, root, `v_${id}`, wheels, 0.96, wheelY, -1.14, wheelDiam, 0.26);
 
   const paintMat = mat(scene, `vCarPaint_${id}`, theme?.carHex || '#2563EB');
   const trimMat = mat(scene, `vCarTrim_${id}`, '#1E293B');
   const chromeMat = mat(scene, `vCarChr_${id}`, '#E2E8F0');
-  const glassMat = mat(scene, `vCarGlass_${id}`, '#1E293B', '#334155', 0.5);
+  const glassMat = mat(scene, `vCarGlass_${id}`, '#1E293B', '#334155', 0.55);
+  const accentHex = theme?.scooterDeckHex || '#FACC15';
+  const accentMat = mat(scene, `vCarAcc_${id}`, accentHex, carShape === 'cyber' ? accentHex : undefined);
+
+  const liftY = carShape === 'suv' ? 0.14 : carShape === 'sport' ? -0.06 : 0;
 
   // Chassis base sill
-  const chassis = MeshBuilder.CreateBox(`vCarChas_${id}`, { width: 1.94, height: 0.34, depth: 3.76 }, scene);
-  chassis.position = new Vector3(0, 0.44, 0);
+  const chassis = MeshBuilder.CreateBox(`vCarChas_${id}`, { width: 1.96, height: 0.36, depth: 3.82 }, scene);
+  chassis.position = new Vector3(0, 0.44 + liftY, 0);
   chassis.material = paintMat;
   chassis.parent = root;
   shadow.addShadowCaster(chassis);
 
   // Protruding Front Engine Hood ("kepala mobil")
-  const frontNose = MeshBuilder.CreateBox(`vCarNose_${id}`, { width: 1.9, height: 0.54, depth: 1.24 }, scene);
-  frontNose.position = new Vector3(0, 0.68, 1.32);
+  const frontNose = MeshBuilder.CreateBox(
+    `vCarNose_${id}`,
+    { width: 1.9, height: carShape === 'suv' ? 0.62 : 0.5, depth: 1.24 },
+    scene,
+  );
+  frontNose.position = new Vector3(0, 0.68 + liftY, 1.32);
   frontNose.material = paintMat;
   frontNose.parent = root;
   shadow.addShadowCaster(frontNose);
 
   const hoodSlope = MeshBuilder.CreateBox(`vCarHood_${id}`, { width: 1.78, height: 0.14, depth: 1.12 }, scene);
-  hoodSlope.position = new Vector3(0, 0.94, 1.26);
-  hoodSlope.rotation.x = 0.08;
+  hoodSlope.position = new Vector3(0, 0.94 + liftY, 1.26);
+  hoodSlope.rotation.x = carShape === 'sport' || carShape === 'cyber' ? 0.16 : 0.08;
   hoodSlope.material = paintMat;
   hoodSlope.parent = root;
 
-  // Rear Trunk
-  const rearTrunk = MeshBuilder.CreateBox(`vCarTrunk_${id}`, { width: 1.9, height: 0.52, depth: 0.9 }, scene);
-  rearTrunk.position = new Vector3(0, 0.72, -1.44);
-  rearTrunk.material = paintMat;
-  rearTrunk.parent = root;
+  if (carShape === 'suv') {
+    // Tall SUV cabin + roof luggage rack + rear spare tire
+    const cabinLower = MeshBuilder.CreateBox(`vCarCabL_${id}`, { width: 1.98, height: 0.48, depth: 2.38 }, scene);
+    cabinLower.position = new Vector3(0, 0.8 + liftY, -0.58);
+    cabinLower.material = paintMat;
+    cabinLower.parent = root;
 
-  // Cabin mid-body + roof + windows
-  const cabinLower = MeshBuilder.CreateBox(`vCarCabL_${id}`, { width: 1.96, height: 0.42, depth: 1.56 }, scene);
-  cabinLower.position = new Vector3(0, 0.76, -0.14);
-  cabinLower.material = paintMat;
-  cabinLower.parent = root;
+    const roof = MeshBuilder.CreateBox(`vCarRoof_${id}`, { width: 1.72, height: 0.14, depth: 2.15 }, scene);
+    roof.position = new Vector3(0, 1.58 + liftY, -0.62);
+    roof.material = paintMat;
+    roof.parent = root;
+    shadow.addShadowCaster(roof);
 
-  const roof = MeshBuilder.CreateBox(`vCarRoof_${id}`, { width: 1.62, height: 0.12, depth: 1.44 }, scene);
-  roof.position = new Vector3(0, 1.48, -0.2);
-  roof.material = paintMat;
-  roof.parent = root;
-  shadow.addShadowCaster(roof);
+    const sideGlass = MeshBuilder.CreateBox(`vCarSGlass_${id}`, { width: 1.76, height: 0.52, depth: 2.04 }, scene);
+    sideGlass.position = new Vector3(0, 1.26 + liftY, -0.62);
+    sideGlass.material = glassMat;
+    sideGlass.parent = root;
 
-  const windshield = MeshBuilder.CreateBox(`vCarWind_${id}`, { width: 1.56, height: 0.62, depth: 0.1 }, scene);
-  windshield.position = new Vector3(0, 1.2, 0.64);
-  windshield.rotation.x = -0.58;
-  windshield.material = glassMat;
-  windshield.parent = root;
+    const windshield = MeshBuilder.CreateBox(`vCarWind_${id}`, { width: 1.66, height: 0.64, depth: 0.1 }, scene);
+    windshield.position = new Vector3(0, 1.28 + liftY, 0.56);
+    windshield.rotation.x = -0.42;
+    windshield.material = glassMat;
+    windshield.parent = root;
 
-  const rearGlass = MeshBuilder.CreateBox(`vCarRGlass_${id}`, { width: 1.54, height: 0.54, depth: 0.1 }, scene);
-  rearGlass.position = new Vector3(0, 1.2, -1.04);
-  rearGlass.rotation.x = 0.54;
-  rearGlass.material = glassMat;
-  rearGlass.parent = root;
+    for (const rx of [-0.62, 0.62]) {
+      const rackRail = MeshBuilder.CreateBox(`vSuvRack_${id}_${rx}`, { width: 0.12, height: 0.14, depth: 1.85 }, scene);
+      rackRail.position = new Vector3(rx, 1.7 + liftY, -0.64);
+      rackRail.material = trimMat;
+      rackRail.parent = root;
+    }
 
-  const sideGlass = MeshBuilder.CreateBox(`vCarSGlass_${id}`, { width: 1.66, height: 0.46, depth: 1.32 }, scene);
-  sideGlass.position = new Vector3(0, 1.2, -0.2);
-  sideGlass.material = glassMat;
-  sideGlass.parent = root;
+    const spareTire = MeshBuilder.CreateCylinder(`vSuvSpare_${id}`, { diameter: 0.72, height: 0.24, tessellation: 14 }, scene);
+    spareTire.rotation.x = Math.PI / 2;
+    spareTire.position = new Vector3(0, 0.92 + liftY, -1.92);
+    spareTire.material = trimMat;
+    spareTire.parent = root;
+  } else if (carShape === 'sport') {
+    // Sleek Sport Coupe with twin hood racing stripes & rear wing spoiler
+    const rearTrunk = MeshBuilder.CreateBox(`vCarTrunk_${id}`, { width: 1.92, height: 0.46, depth: 0.95 }, scene);
+    rearTrunk.position = new Vector3(0, 0.68 + liftY, -1.44);
+    rearTrunk.material = paintMat;
+    rearTrunk.parent = root;
+
+    const cabinLower = MeshBuilder.CreateBox(`vCarCabL_${id}`, { width: 1.96, height: 0.36, depth: 1.52 }, scene);
+    cabinLower.position = new Vector3(0, 0.72 + liftY, -0.14);
+    cabinLower.material = paintMat;
+    cabinLower.parent = root;
+
+    const roof = MeshBuilder.CreateBox(`vCarRoof_${id}`, { width: 1.56, height: 0.11, depth: 1.28 }, scene);
+    roof.position = new Vector3(0, 1.32 + liftY, -0.2);
+    roof.material = paintMat;
+    roof.parent = root;
+    shadow.addShadowCaster(roof);
+
+    const windshield = MeshBuilder.CreateBox(`vCarWind_${id}`, { width: 1.52, height: 0.56, depth: 0.1 }, scene);
+    windshield.position = new Vector3(0, 1.1 + liftY, 0.56);
+    windshield.rotation.x = -0.68;
+    windshield.material = glassMat;
+    windshield.parent = root;
+
+    const sideGlass = MeshBuilder.CreateBox(`vCarSGlass_${id}`, { width: 1.6, height: 0.38, depth: 1.22 }, scene);
+    sideGlass.position = new Vector3(0, 1.1 + liftY, -0.2);
+    sideGlass.material = glassMat;
+    sideGlass.parent = root;
+
+    for (const sx of [-0.26, 0.26]) {
+      const stripe = MeshBuilder.CreateBox(`vSportStr_${id}_${sx}`, { width: 0.2, height: 0.04, depth: 3.72 }, scene);
+      stripe.position = new Vector3(sx, 1.02 + liftY, 0.0);
+      stripe.material = accentMat;
+      stripe.parent = root;
+    }
+
+    const wing = MeshBuilder.CreateBox(`vSportWing_${id}`, { width: 1.92, height: 0.1, depth: 0.36 }, scene);
+    wing.position = new Vector3(0, 1.24 + liftY, -1.76);
+    wing.rotation.x = 0.12;
+    wing.material = trimMat;
+    wing.parent = root;
+    for (const wx of [-0.62, 0.62]) {
+      const strut = MeshBuilder.CreateBox(`vSportStrut_${id}_${wx}`, { width: 0.08, height: 0.32, depth: 0.16 }, scene);
+      strut.position = new Vector3(wx, 1.06 + liftY, -1.72);
+      strut.material = trimMat;
+      strut.parent = root;
+    }
+  } else if (carShape === 'cyber') {
+    // Futuristic Cyber EV with sloped fastback canopy & neon lightbars
+    const canopy = MeshBuilder.CreateCylinder(
+      `vCyberCan_${id}`,
+      { diameterTop: 1.1, diameterBottom: 2.0, height: 2.35, tessellation: 4 },
+      scene,
+    );
+    canopy.rotation.y = Math.PI / 4;
+    canopy.scaling = new Vector3(1.12, 0.44, 1.38);
+    canopy.position = new Vector3(0, 1.06 + liftY, -0.28);
+    canopy.material = glassMat;
+    canopy.parent = root;
+
+    const ridge = MeshBuilder.CreateBox(`vCyberRidge_${id}`, { width: 1.48, height: 0.1, depth: 1.2 }, scene);
+    ridge.position = new Vector3(0, 1.42 + liftY, -0.25);
+    ridge.material = paintMat;
+    ridge.parent = root;
+    shadow.addShadowCaster(ridge);
+
+    const frontBar = MeshBuilder.CreateBox(`vCyberFBar_${id}`, { width: 1.88, height: 0.12, depth: 0.1 }, scene);
+    frontBar.position = new Vector3(0, 0.78 + liftY, 1.95);
+    frontBar.material = accentMat;
+    frontBar.parent = root;
+
+    const rearBar = MeshBuilder.CreateBox(`vCyberRBar_${id}`, { width: 1.88, height: 0.12, depth: 0.1 }, scene);
+    rearBar.position = new Vector3(0, 0.8 + liftY, -1.92);
+    rearBar.material = mat(scene, `vCyberRBM_${id}`, '#F43F5E', '#F43F5E');
+    rearBar.parent = root;
+  } else {
+    // Classic Sedan
+    const rearTrunk = MeshBuilder.CreateBox(`vCarTrunk_${id}`, { width: 1.9, height: 0.52, depth: 0.9 }, scene);
+    rearTrunk.position = new Vector3(0, 0.72, -1.44);
+    rearTrunk.material = paintMat;
+    rearTrunk.parent = root;
+
+    const cabinLower = MeshBuilder.CreateBox(`vCarCabL_${id}`, { width: 1.96, height: 0.42, depth: 1.56 }, scene);
+    cabinLower.position = new Vector3(0, 0.76, -0.14);
+    cabinLower.material = paintMat;
+    cabinLower.parent = root;
+
+    const roof = MeshBuilder.CreateBox(`vCarRoof_${id}`, { width: 1.62, height: 0.12, depth: 1.44 }, scene);
+    roof.position = new Vector3(0, 1.48, -0.2);
+    roof.material = paintMat;
+    roof.parent = root;
+    shadow.addShadowCaster(roof);
+
+    const windshield = MeshBuilder.CreateBox(`vCarWind_${id}`, { width: 1.56, height: 0.62, depth: 0.1 }, scene);
+    windshield.position = new Vector3(0, 1.2, 0.64);
+    windshield.rotation.x = -0.58;
+    windshield.material = glassMat;
+    windshield.parent = root;
+
+    const rearGlass = MeshBuilder.CreateBox(`vCarRGlass_${id}`, { width: 1.54, height: 0.54, depth: 0.1 }, scene);
+    rearGlass.position = new Vector3(0, 1.2, -1.04);
+    rearGlass.rotation.x = 0.54;
+    rearGlass.material = glassMat;
+    rearGlass.parent = root;
+
+    const sideGlass = MeshBuilder.CreateBox(`vCarSGlass_${id}`, { width: 1.66, height: 0.46, depth: 1.32 }, scene);
+    sideGlass.position = new Vector3(0, 1.2, -0.2);
+    sideGlass.material = glassMat;
+    sideGlass.parent = root;
+  }
 
   // Bumpers, Side Mirrors, Radiator Grille, Headlights & Taillights
   const frontBumper = MeshBuilder.CreateBox(`vCarFBump_${id}`, { width: 1.96, height: 0.22, depth: 0.24 }, scene);
-  frontBumper.position = new Vector3(0, 0.38, 1.96);
+  frontBumper.position = new Vector3(0, 0.38 + liftY, 1.96);
   frontBumper.material = trimMat;
   frontBumper.parent = root;
 
   const rearBumper = MeshBuilder.CreateBox(`vCarRBump_${id}`, { width: 1.96, height: 0.22, depth: 0.24 }, scene);
-  rearBumper.position = new Vector3(0, 0.38, -1.94);
+  rearBumper.position = new Vector3(0, 0.38 + liftY, -1.94);
   rearBumper.material = trimMat;
   rearBumper.parent = root;
 
   for (const sx of [-1.06, 1.06]) {
     const mirror = MeshBuilder.CreateBox(`vMirror_${id}_${sx}`, { width: 0.18, height: 0.14, depth: 0.22 }, scene);
-    mirror.position = new Vector3(sx, 1.02, 0.56);
+    mirror.position = new Vector3(sx, 1.02 + liftY, 0.56);
     mirror.material = paintMat;
     mirror.parent = root;
   }
 
   const grille = MeshBuilder.CreateBox(`vCarGrille_${id}`, { width: 0.84, height: 0.28, depth: 0.08 }, scene);
-  grille.position = new Vector3(0, 0.64, 1.94);
+  grille.position = new Vector3(0, 0.64 + liftY, 1.94);
   grille.material = chromeMat;
   grille.parent = root;
 
@@ -3245,17 +4555,40 @@ function buildDriveableVehicleMesh(
   const tlMat = mat(scene, `vCarTLM_${id}`, '#EF4444', '#DC2626');
   for (const lx of [-0.68, 0.68]) {
     const hl = MeshBuilder.CreateBox(`vCarHL_${id}_${lx}`, { width: 0.34, height: 0.18, depth: 0.08 }, scene);
-    hl.position = new Vector3(lx, 0.7, 1.95);
+    hl.position = new Vector3(lx, 0.7 + liftY, 1.95);
     hl.material = hlMat;
     hl.parent = root;
 
     const tl = MeshBuilder.CreateBox(`vCarTL_${id}_${lx}`, { width: 0.38, height: 0.18, depth: 0.08 }, scene);
-    tl.position = new Vector3(lx, 0.72, -1.9);
+    tl.position = new Vector3(lx, 0.72 + liftY, -1.9);
     tl.material = tlMat;
     tl.parent = root;
   }
 
-  return { node: root, wheels, seatOffsetY: 0.32, speed: 22.0, label: isEng ? 'Electric Car' : 'Mobil Listrik' };
+  const carLabel =
+    carShape === 'suv'
+      ? isEng
+        ? 'Adventure SUV'
+        : 'Mobil SUV'
+      : carShape === 'sport'
+        ? isEng
+          ? 'Sport Coupe'
+          : 'Mobil Sport'
+        : carShape === 'cyber'
+          ? isEng
+            ? 'Cyber EV'
+            : 'Mobil Futuristik'
+          : isEng
+            ? 'Electric Sedan'
+            : 'Mobil Listrik';
+
+  return {
+    node: root,
+    wheels,
+    seatOffsetY: 0.32 + Math.max(0, liftY * 0.5),
+    speed: carShape === 'sport' ? 24.5 : carShape === 'cyber' ? 23.5 : 22.0,
+    label: carLabel,
+  };
 }
 
 function buildServiceBusOrVan(
@@ -3267,6 +4600,7 @@ function buildServiceBusOrVan(
   signBgHex: string,
   signTextHex: string,
   shadow: ShadowGenerator,
+  variantIdx = 0,
 ): { node: TransformNode; wheels: Mesh[] } {
   const root = new TransformNode(`srv_${id}`, scene);
   const wheels: Mesh[] = [];
@@ -3283,10 +4617,12 @@ function buildServiceBusOrVan(
   const bodyMat = mat(scene, `srvBody_${id}`, bodyHex);
   const trimMat = mat(scene, `srvBumpM_${id}`, '#1E293B');
   const glassMat = mat(scene, `srvWindM_${id}`, '#0F172A', '#1E293B', 0.85);
+  const isDoubleDeck = variantIdx % 3 === 1;
+  const isTouring = variantIdx % 3 === 2;
 
   // Rear passenger / cargo compartment (stops behind the protruding front engine hood)
-  const hull = MeshBuilder.CreateBox(`srvHull_${id}`, { width: 2.2, height: 1.72, depth: 3.45 }, scene);
-  hull.position = new Vector3(0, 1.28, -0.58);
+  const hull = MeshBuilder.CreateBox(`srvHull_${id}`, { width: 2.2, height: isDoubleDeck ? 2.15 : 1.72, depth: 3.45 }, scene);
+  hull.position = new Vector3(0, isDoubleDeck ? 1.5 : 1.28, -0.58);
   hull.material = bodyMat;
   hull.parent = root;
   shadow.addShadowCaster(hull);
@@ -3296,6 +4632,24 @@ function buildServiceBusOrVan(
   cabTop.position = new Vector3(0, 1.72, 1.28);
   cabTop.material = bodyMat;
   cabTop.parent = root;
+
+  if (isDoubleDeck) {
+    const upperDeck = MeshBuilder.CreateBox(`srvUpDeck_${id}`, { width: 2.14, height: 0.68, depth: 3.3 }, scene);
+    upperDeck.position = new Vector3(0, 2.75, -0.45);
+    upperDeck.material = glassMat;
+    upperDeck.parent = root;
+    const upperRoof = MeshBuilder.CreateBox(`srvUpRoof_${id}`, { width: 2.16, height: 0.16, depth: 3.4 }, scene);
+    upperRoof.position = new Vector3(0, 3.16, -0.45);
+    upperRoof.material = mat(scene, `srvUpRM_${id}`, stripeHex);
+    upperRoof.parent = root;
+  } else if (isTouring) {
+    for (const acZ of [-1.2, 0.05]) {
+      const acPod = MeshBuilder.CreateBox(`srvAc_${id}_${acZ}`, { width: 1.15, height: 0.24, depth: 0.85 }, scene);
+      acPod.position = new Vector3(0, 2.24, acZ);
+      acPod.material = mat(scene, `srvAcM_${id}_${acZ}`, '#E2E8F0');
+      acPod.parent = root;
+    }
+  }
 
   // Protruding Front Engine Hood ("kepala mobil/bus")
   const hood = MeshBuilder.CreateBox(`srvHood_${id}`, { width: 2.12, height: 0.88, depth: 1.22 }, scene);
@@ -3363,7 +4717,7 @@ function buildServiceBusOrVan(
   }
 
   const sign = makeSignPlane(scene, `srvSign_${id}`, title, signBgHex, signTextHex, 3.6, 0.72);
-  sign.position = new Vector3(0, 2.82, 0);
+  sign.position = new Vector3(0, isDoubleDeck ? 3.82 : 2.82, 0);
   sign.parent = root;
 
   return { node: root, wheels };
@@ -3374,6 +4728,7 @@ function buildFireTruckVehicle(
   id: string,
   title: string,
   shadow: ShadowGenerator,
+  variantIdx = 0,
 ): { node: TransformNode; wheels: Mesh[] } {
   const root = new TransformNode(`fire_${id}`, scene);
   const wheels: Mesh[] = [];
@@ -3387,10 +4742,16 @@ function buildFireTruckVehicle(
     addDetailedWheel(scene, root, `fire_${id}`, wheels, wx, 0.44, wz, 0.88, 0.32);
   }
 
-  const redMat = mat(scene, `fireRed_${id}`, '#DC2626');
+  const fPal = [
+    { body: '#DC2626', stripe: '#FACC15' },
+    { body: '#EA580C', stripe: '#FFFFFF' },
+    { body: '#B91C1C', stripe: '#A3E635' },
+  ][variantIdx % 3];
+
+  const redMat = mat(scene, `fireRed_${id}`, fPal.body);
   const darkMat = mat(scene, `fireDark_${id}`, '#1E293B');
   const silverMat = mat(scene, `fireSil_${id}`, '#CBD5E1');
-  const stripeMat = mat(scene, `fireStr_${id}`, '#FACC15');
+  const stripeMat = mat(scene, `fireStr_${id}`, fPal.stripe);
   const glassMat = mat(scene, `fireGlass_${id}`, '#0F172A', '#1E293B', 0.82);
 
   // Rear Pump & Tank Box
@@ -3441,18 +4802,30 @@ function buildFireTruckVehicle(
   stripe.material = stripeMat;
   stripe.parent = root;
 
-  // Rooftop Silver Ladder
-  for (const lx of [-0.36, 0.36]) {
-    const rail = MeshBuilder.CreateBox(`fLadR_${id}_${lx}`, { width: 0.1, height: 0.14, depth: 3.9 }, scene);
-    rail.position = new Vector3(lx, 2.24, -0.35);
-    rail.material = silverMat;
-    rail.parent = root;
-  }
-  for (let lz = -2.0; lz <= 1.3; lz += 0.55) {
-    const rung = MeshBuilder.CreateBox(`fLadG_${id}_${lz}`, { width: 0.72, height: 0.08, depth: 0.1 }, scene);
-    rung.position = new Vector3(0, 2.24, lz);
-    rung.material = silverMat;
-    rung.parent = root;
+  // Rooftop Silver Ladder or Water Cannon Turret depending on island variant
+  if (variantIdx % 3 === 2) {
+    const turretBase = MeshBuilder.CreateCylinder(`fTurret_${id}`, { diameter: 0.76, height: 0.42, tessellation: 10 }, scene);
+    turretBase.position = new Vector3(0, 2.32, -0.35);
+    turretBase.material = silverMat;
+    turretBase.parent = root;
+    const nozzle = MeshBuilder.CreateCylinder(`fNoz_${id}`, { diameter: 0.18, height: 1.65, tessellation: 8 }, scene);
+    nozzle.position = new Vector3(0, 2.62, 0.25);
+    nozzle.rotation.x = Math.PI / 2.4;
+    nozzle.material = stripeMat;
+    nozzle.parent = root;
+  } else {
+    for (const lx of [-0.36, 0.36]) {
+      const rail = MeshBuilder.CreateBox(`fLadR_${id}_${lx}`, { width: 0.1, height: 0.14, depth: 3.9 }, scene);
+      rail.position = new Vector3(lx, 2.24, -0.35);
+      rail.material = silverMat;
+      rail.parent = root;
+    }
+    for (let lz = -2.0; lz <= 1.3; lz += 0.55) {
+      const rung = MeshBuilder.CreateBox(`fLadG_${id}_${lz}`, { width: 0.72, height: 0.08, depth: 0.1 }, scene);
+      rung.position = new Vector3(0, 2.24, lz);
+      rung.material = silverMat;
+      rung.parent = root;
+    }
   }
 
   // Red & Amber Siren Beacon on Cab Roof
@@ -3491,9 +4864,14 @@ function buildPoliceCarVehicle(
   id: string,
   title: string,
   shadow: ShadowGenerator,
+  variantIdx = 0,
 ): { node: TransformNode; wheels: Mesh[] } {
   const root = new TransformNode(`pol_${id}`, scene);
   const wheels: Mesh[] = [];
+
+  const isSuvPatrol = variantIdx % 3 === 1;
+  const isCyberPatrol = variantIdx % 3 === 2;
+  const wheelD = isSuvPatrol ? 0.82 : 0.72;
 
   for (const [wx, wz] of [
     [-0.98, 1.24],
@@ -3501,69 +4879,97 @@ function buildPoliceCarVehicle(
     [-0.98, -1.18],
     [0.98, -1.18],
   ]) {
-    addDetailedWheel(scene, root, `pol_${id}`, wheels, wx, 0.36, wz, 0.72, 0.26);
+    addDetailedWheel(scene, root, `pol_${id}`, wheels, wx, wheelD * 0.5, wz, wheelD, 0.26);
   }
 
-  const whiteMat = mat(scene, `polWhite_${id}`, '#F8FAFC');
-  const navyMat = mat(scene, `polNavy_${id}`, '#1E3A8A');
+  const pPal = isSuvPatrol
+    ? { door: '#FACC15', body: '#0F172A' }
+    : isCyberPatrol
+      ? { door: '#E2E8F0', body: '#0284C7' }
+      : { door: '#F8FAFC', body: '#1E3A8A' };
+
+  const whiteMat = mat(scene, `polWhite_${id}`, pPal.door);
+  const navyMat = mat(scene, `polNavy_${id}`, pPal.body);
   const trimMat = mat(scene, `polTrim_${id}`, '#0F172A');
   const glassMat = mat(scene, `polGlass_${id}`, '#0F172A', '#1E293B', 0.65);
 
+  const liftY = isSuvPatrol ? 0.12 : 0;
+
   const chassis = MeshBuilder.CreateBox(`pChas_${id}`, { width: 1.96, height: 0.34, depth: 3.9 }, scene);
-  chassis.position = new Vector3(0, 0.44, 0);
+  chassis.position = new Vector3(0, 0.44 + liftY, 0);
   chassis.material = navyMat;
   chassis.parent = root;
   shadow.addShadowCaster(chassis);
 
   // Front engine hood ("kepala mobil polisi")
   const hood = MeshBuilder.CreateBox(`pHood_${id}`, { width: 1.9, height: 0.48, depth: 1.26 }, scene);
-  hood.position = new Vector3(0, 0.72, 1.34);
+  hood.position = new Vector3(0, 0.72 + liftY, 1.34);
   hood.material = navyMat;
   hood.parent = root;
 
-  // Rear trunk
-  const trunk = MeshBuilder.CreateBox(`pTrunk_${id}`, { width: 1.9, height: 0.48, depth: 0.94 }, scene);
-  trunk.position = new Vector3(0, 0.74, -1.48);
+  // Rear trunk or SUV rear cabin
+  const trunk = MeshBuilder.CreateBox(
+    `pTrunk_${id}`,
+    { width: 1.9, height: isSuvPatrol ? 0.92 : 0.48, depth: 0.94 },
+    scene,
+  );
+  trunk.position = new Vector3(0, (isSuvPatrol ? 0.94 : 0.74) + liftY, -1.48);
   trunk.material = navyMat;
   trunk.parent = root;
 
-  // White Police Doors & Cabin
+  // Police Doors & Cabin
   const cabinLower = MeshBuilder.CreateBox(`pCabL_${id}`, { width: 1.98, height: 0.44, depth: 1.6 }, scene);
-  cabinLower.position = new Vector3(0, 0.76, -0.14);
+  cabinLower.position = new Vector3(0, 0.76 + liftY, -0.14);
   cabinLower.material = whiteMat;
   cabinLower.parent = root;
 
-  const roof = MeshBuilder.CreateBox(`pRoof_${id}`, { width: 1.64, height: 0.14, depth: 1.48 }, scene);
-  roof.position = new Vector3(0, 1.48, -0.2);
+  const roof = MeshBuilder.CreateBox(
+    `pRoof_${id}`,
+    { width: 1.64, height: 0.14, depth: isSuvPatrol ? 2.15 : 1.48 },
+    scene,
+  );
+  roof.position = new Vector3(0, (isSuvPatrol ? 1.56 : 1.48) + liftY, isSuvPatrol ? -0.5 : -0.2);
   roof.material = whiteMat;
   roof.parent = root;
   shadow.addShadowCaster(roof);
 
   const windshield = MeshBuilder.CreateBox(`pWind_${id}`, { width: 1.56, height: 0.62, depth: 0.1 }, scene);
-  windshield.position = new Vector3(0, 1.2, 0.66);
+  windshield.position = new Vector3(0, 1.2 + liftY, 0.66);
   windshield.rotation.x = -0.58;
   windshield.material = glassMat;
   windshield.parent = root;
 
-  const sideGlass = MeshBuilder.CreateBox(`pSGlass_${id}`, { width: 1.68, height: 0.46, depth: 1.36 }, scene);
-  sideGlass.position = new Vector3(0, 1.2, -0.2);
+  const sideGlass = MeshBuilder.CreateBox(
+    `pSGlass_${id}`,
+    { width: 1.68, height: 0.46, depth: isSuvPatrol ? 1.98 : 1.36 },
+    scene,
+  );
+  sideGlass.position = new Vector3(0, (isSuvPatrol ? 1.26 : 1.2) + liftY, isSuvPatrol ? -0.48 : -0.2);
   sideGlass.material = glassMat;
   sideGlass.parent = root;
 
+  if (isCyberPatrol) {
+    const spoiler = MeshBuilder.CreateBox(`pWing_${id}`, { width: 1.88, height: 0.1, depth: 0.34 }, scene);
+    spoiler.position = new Vector3(0, 1.18, -1.78);
+    spoiler.material = trimMat;
+    spoiler.parent = root;
+  }
+
   // Push-bar Front Bumper
   const pushBar = MeshBuilder.CreateBox(`pPush_${id}`, { width: 1.4, height: 0.36, depth: 0.24 }, scene);
-  pushBar.position = new Vector3(0, 0.56, 2.02);
+  pushBar.position = new Vector3(0, 0.56 + liftY, 2.02);
   pushBar.material = trimMat;
   pushBar.parent = root;
 
   // Red & Blue Siren Bar on Roof
+  const sirenY = (isSuvPatrol ? 1.72 : 1.64) + liftY;
   const sirenR = MeshBuilder.CreateBox(`pSirR_${id}`, { width: 0.48, height: 0.2, depth: 0.28 }, scene);
-  sirenR.position = new Vector3(-0.32, 1.64, -0.18);
+  sirenR.position = new Vector3(-0.32, sirenY, -0.18);
   sirenR.material = mat(scene, `pSirRM_${id}`, '#EF4444', '#DC2626');
   sirenR.parent = root;
 
   const sirenB = MeshBuilder.CreateBox(`pSirB_${id}`, { width: 0.48, height: 0.2, depth: 0.28 }, scene);
-  sirenB.position = new Vector3(0.32, 1.64, -0.18);
+  sirenB.position = new Vector3(0.32, sirenY, -0.18);
   sirenB.material = mat(scene, `pSirBM_${id}`, '#38BDF8', '#2563EB');
   sirenB.parent = root;
 
@@ -3571,18 +4977,18 @@ function buildPoliceCarVehicle(
   const tlMat = mat(scene, `pTLM_${id}`, '#EF4444', '#DC2626');
   for (const lx of [-0.68, 0.68]) {
     const hl = MeshBuilder.CreateBox(`pHL_${id}_${lx}`, { width: 0.32, height: 0.18, depth: 0.08 }, scene);
-    hl.position = new Vector3(lx, 0.72, 1.98);
+    hl.position = new Vector3(lx, 0.72 + liftY, 1.98);
     hl.material = hlMat;
     hl.parent = root;
 
     const tl = MeshBuilder.CreateBox(`pTL_${id}_${lx}`, { width: 0.34, height: 0.18, depth: 0.08 }, scene);
-    tl.position = new Vector3(lx, 0.72, -1.96);
+    tl.position = new Vector3(lx, 0.72 + liftY, -1.96);
     tl.material = tlMat;
     tl.parent = root;
   }
 
-  const sign = makeSignPlane(scene, `polSign_${id}`, title, '#1E3A8A', '#FFFFFF', 3.4, 0.7);
-  sign.position = new Vector3(0, 2.42, 0);
+  const sign = makeSignPlane(scene, `polSign_${id}`, title, pPal.body, '#FFFFFF', 3.4, 0.7);
+  sign.position = new Vector3(0, 2.48 + liftY, 0);
   sign.parent = root;
 
   return { node: root, wheels };
@@ -3593,6 +4999,7 @@ function buildAmbulanceVehicle(
   id: string,
   title: string,
   shadow: ShadowGenerator,
+  variantIdx = 0,
 ): { node: TransformNode; wheels: Mesh[] } {
   const root = new TransformNode(`amb_${id}`, scene);
   const wheels: Mesh[] = [];
@@ -3606,8 +5013,14 @@ function buildAmbulanceVehicle(
     addDetailedWheel(scene, root, `amb_${id}`, wheels, wx, 0.4, wz, 0.8, 0.28);
   }
 
-  const whiteMat = mat(scene, `ambW_${id}`, '#FFFFFF');
-  const redMat = mat(scene, `ambR_${id}`, '#DC2626', '#B91C1C');
+  const aPal = [
+    { body: '#FFFFFF', accent: '#DC2626', accentEmis: '#B91C1C' },
+    { body: '#FEF08A', accent: '#059669', accentEmis: '#10B981' },
+    { body: '#F8FAFC', accent: '#0284C7', accentEmis: '#38BDF8' },
+  ][variantIdx % 3];
+
+  const whiteMat = mat(scene, `ambW_${id}`, aPal.body);
+  const redMat = mat(scene, `ambR_${id}`, aPal.accent, aPal.accentEmis);
   const trimMat = mat(scene, `ambT_${id}`, '#1E293B');
   const glassMat = mat(scene, `ambG_${id}`, '#0F172A', '#1E293B', 0.8);
 
@@ -3646,7 +5059,7 @@ function buildAmbulanceVehicle(
   stripe.material = redMat;
   stripe.parent = root;
 
-  // Red Medical Crosses on Left & Right Sides
+  // Medical Crosses on Left & Right Sides
   for (const sx of [-1.08, 1.08]) {
     const cv = MeshBuilder.CreateBox(`aCrossV_${id}_${sx}`, { width: 0.08, height: 0.64, depth: 0.22 }, scene);
     cv.position = new Vector3(sx, 1.48, -0.55);
@@ -3678,7 +5091,7 @@ function buildAmbulanceVehicle(
     hl.parent = root;
   }
 
-  const sign = makeSignPlane(scene, `ambSign_${id}`, title, '#B91C1C', '#FFFFFF', 3.4, 0.7);
+  const sign = makeSignPlane(scene, `ambSign_${id}`, title, aPal.accent, '#FFFFFF', 3.4, 0.7);
   sign.position = new Vector3(0, 2.75, 0);
   sign.parent = root;
 
@@ -3696,8 +5109,9 @@ function buildNpcVehicleRider(
   pantsHex = '#0F172A',
   accessory?: NpcAcc,
   theme?: IslandVisualTheme,
+  variantIdx = 0,
 ): { node: TransformNode; wheels: Mesh[]; rig: AvatarRig; vehiclePose: 'bicycle' | 'scooter' | 'motorcycle' } {
-  const veh = buildDriveableVehicleMesh(scene, `npcVeh_${id}`, vType, shadow, false, theme);
+  const veh = buildDriveableVehicleMesh(scene, `npcVeh_${id}`, vType, shadow, false, theme, 'sedan', variantIdx);
   const rig = buildAvatarRig(
     scene,
     `npcRider_${id}`,
@@ -4110,6 +5524,7 @@ function buildCoastalLife(
   shadow: ShadowGenerator,
   movingActors: MovingWorldActor[],
   customAnimators: ((dt: number, timeAcc: number) => void)[],
+  islandShape: IslandShape = 'circle',
 ) {
   // 1. 3 Orang Berjemur di Pinggir Pantai (Handuk Pantai + Payung Warna-warni + Bantal)
   const sunbathSpecs = [
@@ -4119,9 +5534,7 @@ function buildCoastalLife(
   ];
 
   sunbathSpecs.forEach((sb, idx) => {
-    const r = islandRadius + 3.1;
-    const sx = Math.cos(sb.angle) * r;
-    const sz = Math.sin(sb.angle) * r;
+    const [sx, sz] = getCoastalPoint(islandShape, islandRadius + 3.1, sb.angle, 0);
     const spot = new TransformNode(`sunbath_${islandSlug}_${idx}`, scene);
     spot.position = new Vector3(sx, -0.14, sz);
     spot.rotation.y = Math.atan2(-sx, -sz);
@@ -4182,19 +5595,29 @@ function buildCoastalLife(
   });
 
   // 2. 3 Orang Berenang di Pinggir Laut (Pelampung Warna-warni + Gerak Mengayuh)
+  const makeCoastalLoop = (baseRadius: number, angSpeed: number, phase: number): PolylineActorPath | undefined => {
+    if (islandShape === 'circle') return undefined;
+    const pts: [number, number][] = [];
+    const steps = 28;
+    for (let i = 0; i < steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      pts.push(getCoastalPoint(islandShape, baseRadius, a, 0));
+    }
+    const path = makePolylineActorPath(pts, angSpeed * baseRadius, 0);
+    path.offsetDist = (phase / (Math.PI * 2)) * path.totalLen;
+    return path;
+  };
+
   const swimSpecs = [
-    { phase: 0.95, floatHex: '#EC4899', shirt: '#38BDF8', radius: islandRadius + 11.5, speed: 0.055 },
-    { phase: 3.05, floatHex: '#FACC15', shirt: '#10B981', radius: islandRadius + 13.0, speed: -0.048 },
-    { phase: 5.15, floatHex: '#38BDF8', shirt: '#F97316', radius: islandRadius + 12.2, speed: 0.052 },
+    { phase: 0.95, floatHex: '#EC4899', shirt: '#38BDF8', radius: islandRadius + 13.5, speed: 0.055 },
+    { phase: 3.05, floatHex: '#FACC15', shirt: '#10B981', radius: islandRadius + 15.0, speed: -0.048 },
+    { phase: 5.15, floatHex: '#38BDF8', shirt: '#F97316', radius: islandRadius + 14.2, speed: 0.052 },
   ];
 
   swimSpecs.forEach((sw, idx) => {
     const swimNode = new TransformNode(`swimmer_${islandSlug}_${idx}`, scene);
-    swimNode.position = new Vector3(
-      Math.cos(sw.phase) * sw.radius,
-      -0.78,
-      Math.sin(sw.phase) * sw.radius,
-    );
+    const [initSx, initSz] = getCoastalPoint(islandShape, sw.radius, sw.phase, 0);
+    swimNode.position = new Vector3(initSx, -0.78, initSz);
 
     const ring = MeshBuilder.CreateTorus(
       `swRing_${idx}`,
@@ -4237,6 +5660,7 @@ function buildCoastalLife(
       radiusZ: sw.radius,
       angularSpeed: sw.speed,
       phase: sw.phase,
+      polylinePath: makeCoastalLoop(sw.radius, sw.speed, sw.phase),
       baseY: -0.78,
       bobAmp: 0.08,
       bobSpeed: 2.5,
@@ -4387,6 +5811,7 @@ function buildCoastalLife(
       radiusZ: bs.radius,
       angularSpeed: bs.speed,
       phase: bs.phase,
+      polylinePath: makeCoastalLoop(bs.radius, bs.speed, bs.phase),
       baseY: -0.78,
       bobAmp: 0.13,
       bobSpeed: 1.85,
@@ -4469,6 +5894,7 @@ function buildCoastalLife(
       radiusZ: lb.radius,
       angularSpeed: lb.speed,
       phase: lb.phase,
+      polylinePath: makeCoastalLoop(lb.radius, lb.speed, lb.phase),
       baseY: -0.78,
       bobAmp: 0.11,
       bobSpeed: 2.1,
@@ -5016,6 +6442,7 @@ function buildDragonBoats(
   boatRacePos: [number, number],
   shadow: ShadowGenerator,
   customAnimators: ((dt: number, timeAcc: number) => void)[],
+  islandShape: IslandShape = 'circle',
 ) {
   // Compute widest clear coastal shoreline arc avoiding both Fishing Pier and Boat Race Dock
   const normAng = (a: number) => ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
@@ -5247,7 +6674,7 @@ function buildDragonBoats(
       });
     });
 
-    // Keep all 3 dragon boats strictly over ocean water outside the beach sand (beach radius = islandRadius * 1.12 = 82.88)
+    // Keep all 3 dragon boats strictly over ocean water outside the beach sand
     const beachRadius = islandRadius * 1.12;
     const baseR = beachRadius + 7.2 + bd.lane * 2.8;
     const radSwing = 1.6;
@@ -5255,14 +6682,16 @@ function buildDragonBoats(
     const updateBoatPose = (timeAcc: number) => {
       const t = bd.phase + timeAcc * bd.speed;
       const theta = midAng + halfSpan * Math.cos(t);
-      const rad = baseR + radSwing * Math.sin(t);
+      const rad = getShapeRadiusAtAngle(islandShape, baseR, theta) + radSwing * Math.sin(t);
       const dTheta = -halfSpan * bd.speed * Math.sin(t);
-      const dRad = radSwing * bd.speed * Math.cos(t);
+      const eps = (dTheta >= 0 ? 1 : -1) * 0.012;
+      const nextTheta = theta + eps;
+      const nextRad = getShapeRadiusAtAngle(islandShape, baseR, nextTheta) + radSwing * Math.sin(t);
 
       const wx = Math.cos(theta) * rad;
       const wz = Math.sin(theta) * rad;
-      const vx = dRad * Math.cos(theta) - rad * Math.sin(theta) * dTheta;
-      const vz = dRad * Math.sin(theta) + rad * Math.cos(theta) * dTheta;
+      const vx = Math.cos(nextTheta) * nextRad - wx;
+      const vz = Math.sin(nextTheta) * nextRad - wz;
 
       db.position.set(
         wx,
@@ -5303,6 +6732,7 @@ function buildCoastalJetSkis(
   boatRacePos: [number, number],
   shadow: ShadowGenerator,
   customAnimators: ((dt: number, timeAcc: number) => void)[],
+  islandShape: IslandShape = 'circle',
 ) {
   const isEng = islandSlug === 'english-island';
   const normAng = (a: number) => ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
@@ -5409,14 +6839,16 @@ function buildCoastalJetSkis(
     const updatePose = (timeAcc: number) => {
       const t = js.phase + timeAcc * js.speed;
       const theta = midAng + halfSpan * Math.cos(t);
-      const rad = baseR + radSwing * Math.sin(t * 1.3);
+      const rad = getShapeRadiusAtAngle(islandShape, baseR, theta) + radSwing * Math.sin(t * 1.3);
       const dTheta = -halfSpan * js.speed * Math.sin(t);
-      const dRad = radSwing * js.speed * 1.3 * Math.cos(t * 1.3);
+      const eps = (dTheta >= 0 ? 1 : -1) * 0.012;
+      const nextTheta = theta + eps;
+      const nextRad = getShapeRadiusAtAngle(islandShape, baseR, nextTheta) + radSwing * Math.sin(t * 1.3);
 
       const wx = Math.cos(theta) * rad;
       const wz = Math.sin(theta) * rad;
-      const vx = dRad * Math.cos(theta) - rad * Math.sin(theta) * dTheta;
-      const vz = dRad * Math.sin(theta) + rad * Math.cos(theta) * dTheta;
+      const vx = Math.cos(nextTheta) * nextRad - wx;
+      const vz = Math.sin(nextTheta) * nextRad - wz;
 
       root.position.set(wx, -0.78 + Math.abs(Math.sin(timeAcc * 4.2 + js.phase)) * 0.14, wz);
       root.rotation.y = Math.atan2(vx, vz);
@@ -6490,6 +7922,277 @@ function buildEnterableTallBuilding(
   });
 }
 
+interface EnterableHouseOptions {
+  houseId: string;
+  originX: number;
+  originZ: number;
+  wallHex: string;
+  roofHex: string;
+  trimHex: string;
+  rugHex: string;
+  signTitle: string;
+  signBgHex: string;
+  signTextHex?: string;
+  isStudyHouse?: boolean;
+  isEng?: boolean;
+}
+
+function buildEnterableHouse(
+  scene: Scene,
+  islandSlug: string,
+  opts: EnterableHouseOptions,
+  platforms: PlatformCollider[],
+  hotspots: InteractiveHotspot[],
+  shadow: ShadowGenerator,
+  animatedMeshes: BuiltIslandWorld['animatedMeshes'],
+) {
+  const { houseId, originX, originZ, wallHex, roofHex, trimHex, rugHex, signTitle, signBgHex, signTextHex, isStudyHouse, isEng } = opts;
+  const root = new TransformNode(`${houseId}_root_${islandSlug}`, scene);
+  root.position = new Vector3(originX, 0, originZ);
+
+  const wallMat = mat(scene, `${houseId}_wall_${islandSlug}`, wallHex);
+  const roofMat = mat(scene, `${houseId}_roof_${islandSlug}`, roofHex);
+  const trimMat = mat(scene, `${houseId}_trim_${islandSlug}`, trimHex);
+  const floorMat = mat(scene, `${houseId}_floor_${islandSlug}`, '#D97706');
+  const rugMat = mat(scene, `${houseId}_rug_${islandSlug}`, rugHex);
+  const woodMat = mat(scene, `${houseId}_wood_${islandSlug}`, '#78350F');
+  const glassMat = mat(scene, `${houseId}_glass_${islandSlug}`, '#BAE6FD', '#38BDF8', 0.25);
+  const lampMat = mat(scene, `${houseId}_lamp_${islandSlug}`, '#FEF9C3', '#FDE047');
+
+  const floor = MeshBuilder.CreateBox(`${houseId}_floor_${islandSlug}`, { width: 7.0, height: 0.12, depth: 6.0 }, scene);
+  floor.position.y = 0.03;
+  floor.material = floorMat;
+  floor.receiveShadows = true;
+  floor.parent = root;
+
+  const rug = MeshBuilder.CreateBox(`${houseId}_rug_${islandSlug}`, { width: 1.9, height: 0.03, depth: 3.4 }, scene);
+  rug.position.y = 0.095;
+  rug.material = rugMat;
+  rug.isPickable = false;
+  rug.parent = root;
+
+  // Side walls X = ±3.25 with bright windows
+  [-3.25, 3.25].forEach((wx, wi) => {
+    for (const wz of [-2.0, 2.0]) {
+      const pil = MeshBuilder.CreateBox(`${houseId}_spil_${wi}_${wz}`, { width: 0.36, height: 3.1, depth: 1.8 }, scene);
+      pil.position = new Vector3(wx, 1.55, wz);
+      pil.material = wallMat;
+      pil.parent = root;
+      shadow.addShadowCaster(pil);
+    }
+    const win = MeshBuilder.CreateBox(`${houseId}_swin_${wi}`, { width: 0.14, height: 1.85, depth: 2.2 }, scene);
+    win.position = new Vector3(wx, 1.65, 0);
+    win.material = glassMat;
+    win.isPickable = false;
+    win.parent = root;
+
+    const sill = MeshBuilder.CreateBox(`${houseId}_ssill_${wi}`, { width: 0.38, height: 0.72, depth: 2.2 }, scene);
+    sill.position = new Vector3(wx, 0.36, 0);
+    sill.material = wallMat;
+    sill.parent = root;
+
+    platforms.push({
+      id: `${houseId}_swall_${wi}`,
+      minX: originX + wx - 0.24,
+      maxX: originX + wx + 0.24,
+      minZ: originZ - 2.95,
+      maxZ: originZ + 2.95,
+      minY: 0,
+      topY: 3.25,
+    });
+  });
+
+  // Front (-Z) & Back (+Z) walls with 2.2m open doorway & porch lamp
+  [-2.75, 2.75].forEach((wz, fi) => {
+    [-2.2, 2.2].forEach((px, pi) => {
+      const pil = MeshBuilder.CreateBox(`${houseId}_fpil_${fi}_${pi}`, { width: 2.2, height: 3.1, depth: 0.36 }, scene);
+      pil.position = new Vector3(px, 1.55, wz);
+      pil.material = wallMat;
+      pil.parent = root;
+      shadow.addShadowCaster(pil);
+
+      platforms.push({
+        id: `${houseId}_fpil_${fi}_${pi}`,
+        minX: originX + px - 1.1,
+        maxX: originX + px + 1.1,
+        minZ: originZ + wz - 0.22,
+        maxZ: originZ + wz + 0.22,
+        minY: 0,
+        topY: 3.25,
+      });
+    });
+
+    const lintel = MeshBuilder.CreateBox(`${houseId}_lint_${fi}`, { width: 2.3, height: 0.72, depth: 0.36 }, scene);
+    lintel.position = new Vector3(0, 2.74, wz);
+    lintel.material = wallMat;
+    lintel.parent = root;
+
+    const dFrame = MeshBuilder.CreateBox(`${houseId}_dframe_${fi}`, { width: 2.35, height: 0.14, depth: 0.5 }, scene);
+    dFrame.position = new Vector3(0, 2.38, wz);
+    dFrame.material = trimMat;
+    dFrame.parent = root;
+
+    const porchLantern = MeshBuilder.CreateBox(`${houseId}_lantern_${fi}`, { width: 0.28, height: 0.34, depth: 0.22 }, scene);
+    porchLantern.position = new Vector3(1.38, 2.25, wz + (wz < 0 ? -0.24 : 0.24));
+    porchLantern.material = lampMat;
+    porchLantern.isPickable = false;
+    porchLantern.parent = root;
+
+    platforms.push({
+      id: `${houseId}_lintel_${fi}`,
+      minX: originX - 1.15,
+      maxX: originX + 1.15,
+      minZ: originZ + wz - 0.22,
+      maxZ: originZ + wz + 0.22,
+      minY: 2.35,
+      topY: 3.25,
+    });
+  });
+
+  // Pitched dual-slope roof
+  [-1.78, 1.78].forEach((rx, ri) => {
+    const slope = MeshBuilder.CreateBox(`${houseId}_rslope_${ri}`, { width: 4.15, height: 0.22, depth: 6.5 }, scene);
+    slope.position = new Vector3(rx, 3.68, 0);
+    slope.rotation.z = ri === 0 ? 0.44 : -0.44;
+    slope.material = roofMat;
+    slope.parent = root;
+    shadow.addShadowCaster(slope);
+  });
+  const ridge = MeshBuilder.CreateBox(`${houseId}_ridge`, { width: 0.42, height: 0.32, depth: 6.6 }, scene);
+  ridge.position = new Vector3(0, 4.46, 0);
+  ridge.material = trimMat;
+  ridge.parent = root;
+
+  platforms.push({
+    id: `${houseId}_roof_cap`,
+    minX: originX - 3.6,
+    maxX: originX + 3.6,
+    minZ: originZ - 3.1,
+    maxZ: originZ + 3.1,
+    minY: 3.05,
+    topY: 4.5,
+  });
+
+  // Interior Lamp & Cozy Furniture (center aisle X ∈ [-0.95, +0.95] open to walk through!)
+  const ceilLamp = MeshBuilder.CreateBox(`${houseId}_clamp`, { width: 1.2, height: 0.12, depth: 0.7 }, scene);
+  ceilLamp.position = new Vector3(0, 3.1, 0);
+  ceilLamp.material = lampMat;
+  ceilLamp.isPickable = false;
+  ceilLamp.parent = root;
+
+  // Left: Study Desk + Laptop + Book + Bookshelf
+  const desk = MeshBuilder.CreateBox(`${houseId}_desk`, { width: 1.25, height: 0.85, depth: 1.9 }, scene);
+  desk.position = new Vector3(-2.15, 0.425, -0.5);
+  desk.material = woodMat;
+  desk.parent = root;
+  const laptop = MeshBuilder.CreateBox(`${houseId}_laptop`, { width: 0.42, height: 0.32, depth: 0.55 }, scene);
+  laptop.position = new Vector3(-2.15, 1.0, -0.5);
+  laptop.material = mat(scene, `${houseId}_lapmat_${islandSlug}`, '#38BDF8', '#0EA5E9');
+  laptop.parent = root;
+  platforms.push({
+    id: `${houseId}_desk_col`,
+    minX: originX - 2.8,
+    maxX: originX - 1.5,
+    minZ: originZ - 1.45,
+    maxZ: originZ + 0.45,
+    minY: 0,
+    topY: 0.95,
+  });
+
+  const shelf = MeshBuilder.CreateBox(`${houseId}_shelf`, { width: 0.72, height: 2.15, depth: 1.35 }, scene);
+  shelf.position = new Vector3(-2.55, 1.075, 1.45);
+  shelf.material = woodMat;
+  shelf.parent = root;
+  const shelfBooks = MeshBuilder.CreateBox(`${houseId}_sbooks`, { width: 0.48, height: 0.42, depth: 1.1 }, scene);
+  shelfBooks.position = new Vector3(-2.45, 1.25, 1.45);
+  shelfBooks.material = trimMat;
+  shelfBooks.parent = root;
+  platforms.push({
+    id: `${houseId}_shelf_col`,
+    minX: originX - 2.95,
+    maxX: originX - 2.15,
+    minZ: originZ + 0.75,
+    maxZ: originZ + 2.15,
+    minY: 0,
+    topY: 2.2,
+  });
+
+  // Right: Cozy Bed + Blanket + Pillow
+  const bed = MeshBuilder.CreateBox(`${houseId}_bed`, { width: 1.65, height: 0.55, depth: 2.1 }, scene);
+  bed.position = new Vector3(2.1, 0.275, -0.7);
+  bed.material = trimMat;
+  bed.parent = root;
+  const pillow = MeshBuilder.CreateBox(`${houseId}_pillow`, { width: 1.2, height: 0.18, depth: 0.55 }, scene);
+  pillow.position = new Vector3(2.1, 0.63, -1.45);
+  pillow.material = mat(scene, `${houseId}_pilmat_${islandSlug}`, '#FFFFFF');
+  pillow.parent = root;
+  platforms.push({
+    id: `${houseId}_bed_col`,
+    minX: originX + 1.25,
+    maxX: originX + 2.95,
+    minZ: originZ - 1.75,
+    maxZ: originZ + 0.35,
+    minY: 0,
+    topY: 0.65,
+  });
+
+  // Right rear: Lounge Sofa
+  const sofa = MeshBuilder.CreateBox(`${houseId}_sofa`, { width: 1.05, height: 0.68, depth: 1.4 }, scene);
+  sofa.position = new Vector3(2.25, 0.34, 1.35);
+  sofa.material = rugMat;
+  sofa.parent = root;
+  platforms.push({
+    id: `${houseId}_sofa_col`,
+    minX: originX + 1.7,
+    maxX: originX + 2.8,
+    minZ: originZ + 0.65,
+    maxZ: originZ + 2.05,
+    minY: 0,
+    topY: 0.72,
+  });
+
+  const sign = makeSignPlane(
+    scene,
+    `${houseId}_sign`,
+    signTitle,
+    signBgHex,
+    signTextHex || '#FFFFFF',
+    4.2,
+    0.8,
+  );
+  sign.position = new Vector3(0, 5.2, 0);
+  sign.parent = root;
+
+  // Indoor Bonus Coin so entering every house rewards exploration
+  hotspots.push(
+    buildCoinPickup(
+      scene,
+      `coin_${islandSlug}_indoor_${houseId}`,
+      `coin_${islandSlug}_indoor_${houseId}`,
+      originX,
+      0.95,
+      originZ + 0.85,
+      animatedMeshes,
+      isEng,
+    ),
+  );
+
+  if (isStudyHouse) {
+    hotspots.push({
+      id: `personal_study_house_${islandSlug}`,
+      kind: 'study_house',
+      label: isEng ? 'Personal Study House' : 'Rumah Belajar Pribadi',
+      sublabel: isEng
+        ? 'Walk inside to your Study Desk & press [E] to open your Study Missions!'
+        : 'Masuk lewat pintu lalu tekan [E] di Meja Belajar untuk membuka Daftar Misi!',
+      position: new Vector3(originX - 1.15, 0, originZ - 0.5),
+      radius: 2.3,
+      autoOpenOnEnter: false,
+      mesh: root,
+    });
+  }
+}
+
 function buildEducationOfficeBuilding(
   scene: Scene,
   islandSlug: string,
@@ -7221,9 +8924,10 @@ function buildFishingPier(
   movingActors: MovingWorldActor[],
   pierZones: PierZone[],
   customAnimators: ((dt: number, timeAcc: number) => void)[],
+  outwardAngle?: number,
 ): InteractiveHotspot {
   const pier = new TransformNode(`fishPier_${islandSlug}`, scene);
-  const ry = Math.atan2(x, z);
+  const ry = outwardAngle ?? Math.atan2(x, z);
   const dirX = Math.sin(ry);
   const dirZ = Math.cos(ry);
   pier.position = new Vector3(x, 0, z);
@@ -7522,9 +9226,10 @@ function buildBoatRaceDock(
   animatedMeshes: BuiltIslandWorld['animatedMeshes'],
   pierZones: PierZone[],
   customAnimators: ((dt: number, timeAcc: number) => void)[],
+  outwardAngle?: number,
 ): InteractiveHotspot {
   const dock = new TransformNode(`boatDock_${islandSlug}`, scene);
-  const ry = Math.atan2(x, z);
+  const ry = outwardAngle ?? Math.atan2(x, z);
   const dirX = Math.sin(ry);
   const dirZ = Math.cos(ry);
   dock.position = new Vector3(x, 0, z);
@@ -9098,10 +10803,12 @@ function buildIslandUniqueMonument(
   colorHex: string,
   shadow: ShadowGenerator,
   animatedMeshes: BuiltIslandWorld['animatedMeshes'],
+  originX = 0,
+  originZ = -30.5,
 ) {
   if (!style) return;
   const mon = new TransformNode(`mon_${style}`, scene);
-  mon.position = new Vector3(0, 0.45, -30.5);
+  mon.position = new Vector3(originX, 0.45, originZ);
 
   if (style === 'book') {
     const pedestal = MeshBuilder.CreateBox('monBookPed', { width: 4.5, height: 2.2, depth: 3.4 }, scene);
@@ -9241,8 +10948,10 @@ export function buildIslandWorld(
 ): BuiltIslandWorld {
   const layout = ISLAND_LAYOUTS[islandSlug] || ISLAND_LAYOUTS['smile-central'];
   const visualTheme = getIslandVisualTheme(islandSlug);
+  const islandShape = getIslandShape(islandSlug);
+  const islandIdx = getIslandIndex(islandSlug);
   const currentHour = new Date().getHours();
-  const isEvening = currentHour >= 18 || currentHour < 5;
+  const isEvening = currentHour >= 18 || currentHour < 6;
   const isAfternoon = currentHour >= 15 && currentHour < 18;
   const [sr, sg, sb] = visualTheme.skyRgb;
 
@@ -9276,34 +10985,86 @@ export function buildIslandWorld(
   ocean.position.y = -0.92;
   ocean.material = mat(scene, 'oceanMat', isEvening ? '#0369A1' : visualTheme.oceanHex, visualTheme.oceanHex);
 
-  // Doubled island area (74 * sqrt(2) ~ 104.7 -> 106m radius, ~2.05x area)
-  const islandRadius = 106;
-  const shallowSea = MeshBuilder.CreateCylinder(
-    'shallowSea',
-    { diameter: islandRadius * 2.58, height: 0.24, tessellation: 44 },
-    scene,
-  );
-  shallowSea.position.y = -0.84;
+  const islandRadius = islandShape === 'square' ? 102 : islandShape === 'diamond' ? 114 : 106;
   const shallowSeaMat = mat(scene, 'shallowSeaMat', visualTheme.shallowSeaHex, visualTheme.oceanHex, 0.65);
+
+  let shallowSea: Mesh;
+  if (islandShape === 'square') {
+    shallowSea = MeshBuilder.CreateBox(
+      'shallowSea',
+      { width: islandRadius * 2.54, height: 0.24, depth: islandRadius * 2.54 },
+      scene,
+    );
+    const beach = MeshBuilder.CreateBox(
+      'beach',
+      { width: islandRadius * 2.22, height: 0.75, depth: islandRadius * 2.22 },
+      scene,
+    );
+    beach.position.y = -0.52;
+    beach.material = mat(scene, 'sandMat', layout.beachHex);
+    beach.receiveShadows = true;
+
+    const grass = MeshBuilder.CreateBox(
+      'grass',
+      { width: islandRadius * 2, height: 0.65, depth: islandRadius * 2 },
+      scene,
+    );
+    grass.position.y = -0.32;
+    grass.material = mat(scene, 'grassMat', layout.grassHex);
+    grass.receiveShadows = true;
+  } else if (islandShape === 'diamond') {
+    shallowSea = MeshBuilder.CreateBox(
+      'shallowSea',
+      { width: islandRadius * 1.28 * Math.SQRT2, height: 0.24, depth: islandRadius * 1.28 * Math.SQRT2 },
+      scene,
+    );
+    shallowSea.rotation.y = Math.PI / 4;
+
+    const beach = MeshBuilder.CreateBox(
+      'beach',
+      { width: islandRadius * 1.11 * Math.SQRT2, height: 0.75, depth: islandRadius * 1.11 * Math.SQRT2 },
+      scene,
+    );
+    beach.rotation.y = Math.PI / 4;
+    beach.position.y = -0.52;
+    beach.material = mat(scene, 'sandMat', layout.beachHex);
+    beach.receiveShadows = true;
+
+    const grass = MeshBuilder.CreateBox(
+      'grass',
+      { width: islandRadius * Math.SQRT2, height: 0.65, depth: islandRadius * Math.SQRT2 },
+      scene,
+    );
+    grass.rotation.y = Math.PI / 4;
+    grass.position.y = -0.32;
+    grass.material = mat(scene, 'grassMat', layout.grassHex);
+    grass.receiveShadows = true;
+  } else {
+    shallowSea = MeshBuilder.CreateCylinder(
+      'shallowSea',
+      { diameter: islandRadius * 2.58, height: 0.24, tessellation: 44 },
+      scene,
+    );
+    const beach = MeshBuilder.CreateCylinder(
+      'beach',
+      { diameter: islandRadius * 2.24, height: 0.75, tessellation: 44 },
+      scene,
+    );
+    beach.position.y = -0.52;
+    beach.material = mat(scene, 'sandMat', layout.beachHex);
+    beach.receiveShadows = true;
+
+    const grass = MeshBuilder.CreateCylinder(
+      'grass',
+      { diameter: islandRadius * 2, height: 0.65, tessellation: 44 },
+      scene,
+    );
+    grass.position.y = -0.32;
+    grass.material = mat(scene, 'grassMat', layout.grassHex);
+    grass.receiveShadows = true;
+  }
+  shallowSea.position.y = -0.84;
   shallowSea.material = shallowSeaMat;
-
-  const beach = MeshBuilder.CreateCylinder(
-    'beach',
-    { diameter: islandRadius * 2.24, height: 0.75, tessellation: 44 },
-    scene,
-  );
-  beach.position.y = -0.52;
-  beach.material = mat(scene, 'sandMat', layout.beachHex);
-  beach.receiveShadows = true;
-
-  const grass = MeshBuilder.CreateCylinder(
-    'grass',
-    { diameter: islandRadius * 2, height: 0.65, tessellation: 44 },
-    scene,
-  );
-  grass.position.y = -0.32;
-  grass.material = mat(scene, 'grassMat', layout.grassHex);
-  grass.receiveShadows = true;
 
   const hotspots: InteractiveHotspot[] = [];
   const platforms: PlatformCollider[] = [];
@@ -9353,42 +11114,116 @@ export function buildIslandWorld(
 
   const isEng = islandSlug === 'english-island';
 
-  // Dead-center 4-Tier Circular Fountain Pool (0, 0) + Inner Circular Road (R = 13.0) + Outer Ring Road (R = 64.0)
+  // Dead-center themed Fountain Pool with unique level statue/artifact + shape-specific road layout + Traffic Lights
   buildCenterFourTierFountain(scene, islandSlug, platforms, shadowGenerator, customAnimators, isEng);
-  buildCenterRingRoad(scene, 13.0, islandSlug);
-  buildRingRoad(scene, 64.0, islandSlug);
+  if (islandShape === 'square') {
+    buildSquareAndCrossRoads(scene, islandSlug, platforms, customAnimators);
+  } else if (islandShape === 'diamond') {
+    buildDiamondMobaRoads(scene, islandSlug, platforms, customAnimators);
+  } else {
+    buildCenterRingRoad(scene, 13.0, islandSlug);
+    buildRingRoad(scene, 64.0, islandSlug);
+  }
+  if (isEvening) {
+    buildNightFireworksFestival(scene, islandSlug, islandRadius, customAnimators);
+  }
 
-  // Scale & resolve interior town buildings cleanly inside R = 21.0 .. 51.5 (well clear of inner road R=10.4..15.6,
-  // outer ring road R=60.3..67.7, and central plaza axis [0, -25])
-  const placedInteriorCenters: [number, number][] = [
-    [0, -25.0],
-    [0, -30.5],
-    [-10.5, -21.0],
+  const shapeDist = (x: number, z: number) => {
+    if (islandShape === 'square') return Math.max(Math.abs(x), Math.abs(z));
+    if (islandShape === 'diamond') return Math.abs(x) + Math.abs(z);
+    return Math.hypot(x, z);
+  };
+
+  const innerMaxSD = islandShape === 'square' ? 50.5 : islandShape === 'diamond' ? 53.0 : 51.0;
+
+  const isRoadOrFountainBelt = (x: number, z: number) => {
+    if (Math.hypot(x, z) < 17.6) return true;
+    if (islandShape === 'square') {
+      const m = Math.max(Math.abs(x), Math.abs(z));
+      if ((Math.abs(x) < 6.4 || Math.abs(z) < 6.4) && m < 69.0) return true;
+      if (m >= 54.5 && m <= 69.5) return true;
+      if (m > islandRadius - 3.5) return true;
+      return false;
+    }
+    if (islandShape === 'diamond') {
+      const d = Math.abs(x) + Math.abs(z);
+      if ((Math.abs(x) < 6.4 || Math.abs(z) < 6.4) && d < 74.0) return true;
+      if (d >= 57.5 && d <= 74.5) return true;
+      if (d > islandRadius - 4.0) return true;
+      return false;
+    }
+    const r = Math.hypot(x, z);
+    if (r >= 55.6 && r <= 72.2) return true;
+    if (r > islandRadius - 2.5) return true;
+    return false;
+  };
+
+  // Relocate main stage/plaza off X=0 crossroad on Square & Diamond islands, rotating quadrant per level
+  const sqStageQuadrants: [number, number][] = [
+    [27, -27],
+    [-27, -27],
+    [-27, 27],
+    [27, 27],
   ];
+  const dmStageQuadrants: [number, number][] = [
+    [20, -20],
+    [-20, -20],
+    [-20, 20],
+    [20, 20],
+  ];
+  const stagePos: [number, number] =
+    islandShape === 'square'
+      ? sqStageQuadrants[islandIdx % 4]
+      : islandShape === 'diamond'
+        ? dmStageQuadrants[islandIdx % 4]
+        : [0, -24.5];
+  const monPos: [number, number] =
+    islandShape === 'circle'
+      ? [0, -30.5]
+      : [stagePos[0] + (stagePos[0] >= 0 ? 4.2 : -4.2), stagePos[1] + (stagePos[1] >= 0 ? 4.2 : -4.2)];
+  const stageNpcPos: [number, number] =
+    islandShape === 'circle'
+      ? [0, islandSlug === 'harmony-island' ? -21.5 : -20.5]
+      : [stagePos[0] - (stagePos[0] >= 0 ? 3.8 : -3.8), stagePos[1] - (stagePos[1] >= 0 ? 3.8 : -3.8)];
+
+  const placedInteriorCenters: [number, number][] = [stagePos, monPos, stageNpcPos];
+  if (islandSlug === 'smile-central') {
+    placedInteriorCenters.push([-10.5, -21.0]);
+  }
   if (isEng) {
     placedInteriorCenters.push([0, -18.5], [-8.5, -21.0], [8.5, -21.0], [-9.5, -28.0], [9.5, -28.0]);
   }
+
+  const rotateByIsland = (p: [number, number], extraAngle = 0): [number, number] => {
+    const a = islandIdx * 0.45 + extraAngle;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    return [p[0] * c - p[1] * s, p[0] * s + p[1] * c];
+  };
+
   const scaleInteriorPoint = (
     p: [number, number],
     minCenterR = 21.5,
     maxCenterR = 51.0,
     minClearFromPlaced = 9.2,
   ): [number, number] => {
-    const r = Math.hypot(p[0], p[1]);
-    const ang0 = Math.atan2(p[1], p[0]);
+    const baseP = islandIdx > 0 && !isEng ? rotateByIsland(p) : p;
+    const r = Math.hypot(baseP[0], baseP[1]);
+    const ang0 = Math.atan2(baseP[1], baseP[0]);
     const targetR = Math.max(minCenterR, Math.min(maxCenterR, r * 1.48));
     let cx = Math.round(Math.cos(ang0) * targetR * 10) / 10;
     let cz = Math.round(Math.sin(ang0) * targetR * 10) / 10;
     const isOk = (tx: number, tz: number) => {
-      const tr = Math.hypot(tx, tz);
-      if (tr < minCenterR || tr > maxCenterR) return false;
+      const sd = shapeDist(tx, tz);
+      if (Math.hypot(tx, tz) < minCenterR || sd > innerMaxSD) return false;
+      if (isRoadOrFountainBelt(tx, tz)) return false;
       return placedInteriorCenters.every(([px, pz]) => Math.hypot(tx - px, tz - pz) >= minClearFromPlaced);
     };
     if (!isOk(cx, cz)) {
-      outerSearch: for (const rad of [targetR, 29, 36, 44, 23, 49]) {
+      outerSearch: for (const rad of [targetR, 28, 35, 42, 48, 23]) {
         const clampedR = Math.max(minCenterR, Math.min(maxCenterR, rad));
-        for (let step = 1; step <= 28; step++) {
-          const a = ang0 + (step % 2 === 0 ? 1 : -1) * Math.ceil(step / 2) * (Math.PI / 14);
+        for (let step = 1; step <= 32; step++) {
+          const a = ang0 + (step % 2 === 0 ? 1 : -1) * Math.ceil(step / 2) * (Math.PI / 16);
           const tx = Math.round(Math.cos(a) * clampedR * 10) / 10;
           const tz = Math.round(Math.sin(a) * clampedR * 10) / 10;
           if (isOk(tx, tz)) {
@@ -9404,25 +11239,59 @@ export function buildIslandWorld(
   };
 
   const pullInsideRoad = (p: [number, number], maxCenterR: number, minCenterR = 20.0): [number, number] => {
-    const r = Math.hypot(p[0], p[1]);
-    const scaled = r < 0.001 ? minCenterR : Math.max(minCenterR, Math.min(maxCenterR, r * 1.46));
-    const factor = r < 0.001 ? 0 : scaled / r;
-    return [
-      Math.round((r < 0.001 ? minCenterR : p[0] * factor) * 10) / 10,
-      Math.round((r < 0.001 ? 0 : p[1] * factor) * 10) / 10,
-    ];
+    const baseP = islandIdx > 0 && !isEng ? rotateByIsland(p, 0.25) : p;
+    const r = Math.hypot(baseP[0], baseP[1]);
+    const ang = Math.atan2(baseP[1], baseP[0]);
+    const scaled = r < 0.001 ? minCenterR : Math.max(minCenterR, Math.min(Math.min(maxCenterR, innerMaxSD), r * 1.46));
+    let cx = Math.round(Math.cos(ang) * scaled * 10) / 10;
+    let cz = Math.round(Math.sin(ang) * scaled * 10) / 10;
+    if (isRoadOrFountainBelt(cx, cz) || shapeDist(cx, cz) > innerMaxSD) {
+      for (const rad of [29, 36, 42, 24]) {
+        let fixed = false;
+        for (let s = 1; s <= 16; s++) {
+          const a = ang + (s % 2 === 0 ? 1 : -1) * Math.ceil(s / 2) * (Math.PI / 8);
+          const tx = Math.round(Math.cos(a) * rad * 10) / 10;
+          const tz = Math.round(Math.sin(a) * rad * 10) / 10;
+          if (!isRoadOrFountainBelt(tx, tz) && shapeDist(tx, tz) <= innerMaxSD && Math.hypot(tx, tz) >= minCenterR) {
+            cx = tx;
+            cz = tz;
+            fixed = true;
+            break;
+          }
+        }
+        if (fixed) break;
+      }
+    }
+    return [cx, cz];
   };
+
   const pushOutsideRoad = (p: [number, number], minCenterR: number, maxCenterR: number): [number, number] => {
-    const r = Math.hypot(p[0], p[1]);
-    const scaledR = r * 1.42;
-    const targetR = Math.max(minCenterR, Math.min(maxCenterR, scaledR));
-    const safeR = Math.max(0.001, r);
-    const scale = targetR / safeR;
-    return [Math.round(p[0] * scale * 10) / 10, Math.round(p[1] * scale * 10) / 10];
+    const baseP = islandIdx > 0 && !isEng ? rotateByIsland(p, 0.35) : p;
+    const ang0 = Math.atan2(baseP[1], baseP[0]);
+    const targetSD = Math.max(minCenterR, Math.min(maxCenterR, Math.hypot(baseP[0], baseP[1]) * 1.42));
+    for (let s = 0; s < 16; s++) {
+      const a = ang0 + (s % 2 === 0 ? 1 : -1) * Math.ceil(s / 2) * 0.22;
+      const [tx, tz] = getCoastalPoint(islandShape, targetSD, a, 0);
+      if (!isRoadOrFountainBelt(tx, tz) && placedInteriorCenters.every(([px, pz]) => Math.hypot(tx - px, tz - pz) >= 12)) {
+        return [Math.round(tx * 10) / 10, Math.round(tz * 10) / 10];
+      }
+    }
+    return getCoastalPoint(islandShape, targetSD, ang0 + 0.35, 0);
   };
+
   const scaleOuterPortal = (p: { x: number; z: number }): { x: number; z: number } => {
-    const r = Math.max(0.001, Math.hypot(p.x, p.z));
-    return { x: Math.round((p.x / r) * 78.0), z: Math.round((p.z / r) * 78.0) };
+    const rot = islandIdx > 0 ? rotateByIsland([p.x, p.z], 0.2) : [p.x, p.z];
+    let ang = Math.atan2(rot[1], rot[0]);
+    const targetSD = islandShape === 'diamond' ? 84 : islandShape === 'square' ? 80 : 78;
+    for (let s = 0; s < 10; s++) {
+      const a = ang + s * 0.18;
+      const [tx, tz] = getCoastalPoint(islandShape, targetSD, a, 0);
+      if (!isRoadOrFountainBelt(tx, tz)) {
+        return { x: Math.round(tx), z: Math.round(tz) };
+      }
+    }
+    const [fx, fz] = getCoastalPoint(islandShape, targetSD, ang + 0.35, 0);
+    return { x: Math.round(fx), z: Math.round(fz) };
   };
 
   const safeHabitPos = scaleInteriorPoint(layout.habitPos, 22.0, 50.5, 9.0);
@@ -9438,9 +11307,9 @@ export function buildIslandWorld(
     firePos: scaleInteriorPoint(layout.civic.firePos, 23.0, 49.5, 10.0),
     groundCoins: layout.civic.groundCoins.map(([gx, gz]) => pullInsideRoad([gx, gz], 51.5, 20.5)),
   };
-  const safeTallBuildingPos = pushOutsideRoad(layout.tallBuildingPos, 78.5, 83.5);
-  const safeMazePos = pushOutsideRoad(layout.mazePos, 82.0, 86.5);
-  const safeTuanGuruPos = pushOutsideRoad(layout.tuanGuruPos, 75.5, 82.0);
+  const safeTallBuildingPos = pushOutsideRoad(layout.tallBuildingPos, 78.5, islandShape === 'diamond' ? 92 : 84.5);
+  const safeMazePos = pushOutsideRoad(layout.mazePos, 82.0, islandShape === 'diamond' ? 96 : 87.5);
+  const safeTuanGuruPos = pushOutsideRoad(layout.tuanGuruPos, 75.5, islandShape === 'diamond' ? 88 : 82.0);
   const safeBackPortal = layout.backPortal ? scaleOuterPortal(layout.backPortal) : undefined;
   const safeNextPortal = layout.nextPortal ? scaleOuterPortal(layout.nextPortal) : undefined;
   const smileCentralPortals: [number, number][] = [
@@ -9459,7 +11328,7 @@ export function buildIslandWorld(
   const clockTower = buildIslandClockTower(scene, safeClockPos[0], safeClockPos[1], shadowGenerator, isEng);
   hotspots.push(clockTower.hotspot);
 
-  // 5-Story Jump Tower + Climbable Civic Buildings (distinct per island, well clear of ring road)
+  // 5-Story Jump Tower + Climbable Civic Buildings (distinct per island, well clear of road grid)
   buildFiveStoryJumpTower(
     scene,
     islandSlug,
@@ -9493,9 +11362,9 @@ export function buildIslandWorld(
     shadowGenerator,
     animatedMeshes,
   );
-  buildCoastalLife(scene, islandSlug, islandRadius, shadowGenerator, movingActors, customAnimators);
+  buildCoastalLife(scene, islandSlug, islandRadius, shadowGenerator, movingActors, customAnimators, islandShape);
 
-  // Choose collision-free coastal & town spots strictly away from both circular roads, center fountain & buildings
+  // Choose collision-free coastal & town spots strictly away from roads, center fountain & buildings
   const existingAvoidPoints: [number, number][] = [
     safeHabitPos,
     safeMathPos,
@@ -9510,9 +11379,9 @@ export function buildIslandWorld(
     safeCivic.policePos,
     safeCivic.firePos,
     [0, 0],
-    [0, -25.0],
-    [0, -30.5],
-    [0, -21.0],
+    stagePos,
+    monPos,
+    stageNpcPos,
   ];
   if (isEng) {
     existingAvoidPoints.push([0, -18.5], [-8.5, -21.0], [8.5, -21.0], [-9.5, -28.0], [9.5, -28.0]);
@@ -9523,23 +11392,20 @@ export function buildIslandWorld(
     existingAvoidPoints.push(...smileCentralPortals, [-10.5, -21.0]);
   }
 
-  const isRoadOrFountainBelt = (x: number, z: number) => {
-    const r = Math.hypot(x, z);
-    if (r < 17.5) return true; // Center fountain + inner circular road (R = 10.4..15.6) + buffer
-    if (r >= 55.6 && r <= 72.2) return true; // Outer ring road (R = 60.3..67.7) + buffer
-    return false;
-  };
-
   const pickClearSpot = (
     candidates: [number, number][],
     minDist: number,
     maxRadiusFromCenter?: number,
     minRadiusFromCenter = 0,
   ): [number, number] => {
-    for (const [cx, cz] of candidates) {
+    const rotatedCandidates = rotateArrayByIndex(candidates, islandIdx);
+    for (const [cx, cz] of rotatedCandidates) {
+      const sd = shapeDist(cx, cz);
       const cr = Math.hypot(cx, cz);
-      if (maxRadiusFromCenter !== undefined && cr > maxRadiusFromCenter) continue;
-      if (cr < minRadiusFromCenter) continue;
+      if (maxRadiusFromCenter !== undefined && sd > Math.max(maxRadiusFromCenter, innerMaxSD)) {
+        if (minRadiusFromCenter >= 70 ? sd > maxRadiusFromCenter + 8 : sd > innerMaxSD) continue;
+      }
+      if (cr < minRadiusFromCenter && sd < minRadiusFromCenter) continue;
       if (isRoadOrFountainBelt(cx, cz)) continue;
       const ok = existingAvoidPoints.every(([ax, az]) => Math.hypot(cx - ax, cz - az) >= minDist);
       if (ok) {
@@ -9550,17 +11416,16 @@ export function buildIslandWorld(
     if (maxRadiusFromCenter !== undefined) {
       const rings =
         minRadiusFromCenter >= 70
-          ? [80, 84, 76, 88]
-          : [25, 34, 42, 49, 21];
+          ? [islandShape === 'diamond' ? 86 : 80, islandShape === 'diamond' ? 92 : 84, 77, 89]
+          : [26, 33, 40, 46, 22];
       for (const rad of rings) {
-        if (rad > maxRadiusFromCenter || rad < minRadiusFromCenter) continue;
-        for (let i = 0; i < 24; i++) {
-          const ang = (i / 24) * Math.PI * 2 + 0.13;
-          const cx = Math.round(Math.cos(ang) * rad);
-          const cz = Math.round(Math.sin(ang) * rad);
+        if (rad < minRadiusFromCenter) continue;
+        for (let i = 0; i < 28; i++) {
+          const ang = ((i + islandIdx * 3) / 28) * Math.PI * 2 + 0.17;
+          const [cx, cz] = getCoastalPoint(islandShape, rad, ang, 0);
           if (isRoadOrFountainBelt(cx, cz)) continue;
           const ok = existingAvoidPoints.every(
-            ([ax, az]) => Math.hypot(cx - ax, cz - az) >= Math.max(7.2, minDist - 1.2),
+            ([ax, az]) => Math.hypot(cx - ax, cz - az) >= Math.max(7.0, minDist - 1.4),
           );
           if (ok) {
             existingAvoidPoints.push([cx, cz]);
@@ -9569,27 +11434,24 @@ export function buildIslandWorld(
         }
       }
     }
-    const fallback = candidates[0];
+    const fallback = rotatedCandidates[0];
     existingAvoidPoints.push(fallback);
     return fallback;
   };
 
-  const shoreRadius = islandRadius - 4.0;
   const shoreAngles = [0.65, 1.35, 2.05, 2.75, 3.65, 4.35, 5.05, 5.75];
-  const shoreCandidates: [number, number][] = shoreAngles.map((a) => [
-    Math.round(Math.cos(a) * shoreRadius),
-    Math.round(Math.sin(a) * shoreRadius),
-  ]);
+  const shoreCandidates: [number, number][] = shoreAngles.map((a) =>
+    getCoastalPoint(islandShape, islandRadius - 4.0, a, 0),
+  );
   const fishingPos = pickClearSpot(shoreCandidates, 16);
   const boatRacePos = pickClearSpot(
     shoreCandidates.filter(([sx, sz]) => Math.hypot(sx - fishingPos[0], sz - fishingPos[1]) > 38),
     16,
   );
-  const lighthouseAngles = [0.05, 1.05, 1.85, 3.15, 4.05, 5.45];
-  const lighthouseCandidates: [number, number][] = lighthouseAngles.map((a) => [
-    Math.round(Math.cos(a) * (islandRadius - 6.0)),
-    Math.round(Math.sin(a) * (islandRadius - 6.0)),
-  ]);
+  const lighthouseAngles = [0.42, 1.12, 1.92, 2.85, 4.12, 5.25];
+  const lighthouseCandidates: [number, number][] = lighthouseAngles.map((a) =>
+    getCoastalPoint(islandShape, islandRadius - 6.2, a, 0),
+  );
   const lighthousePos = pickClearSpot(lighthouseCandidates, 16);
   const educationOfficePos = pickClearSpot(
     [
@@ -9648,6 +11510,7 @@ export function buildIslandWorld(
     boatRacePos,
     shadowGenerator,
     customAnimators,
+    islandShape,
   );
   buildCoastalJetSkis(
     scene,
@@ -9657,6 +11520,7 @@ export function buildIslandWorld(
     boatRacePos,
     shadowGenerator,
     customAnimators,
+    islandShape,
   );
   const alunAlunPos = pickClearSpot(
     [
@@ -9835,6 +11699,7 @@ export function buildIslandWorld(
       movingActors,
       pierZones,
       customAnimators,
+      getShoreOutwardAngle(islandShape, fishingPos[0], fishingPos[1]),
     ),
   );
   hotspots.push(
@@ -9847,6 +11712,7 @@ export function buildIslandWorld(
       animatedMeshes,
       pierZones,
       customAnimators,
+      getShoreOutwardAngle(islandShape, boatRacePos[0], boatRacePos[1]),
     ),
   );
   hotspots.push(buildSmartMarketStall(scene, islandSlug, marketPos[0], marketPos[1], shadowGenerator, animatedMeshes));
@@ -9867,6 +11733,209 @@ export function buildIslandWorld(
   hotspots.push(buildPmrBuilding(scene, islandSlug, pmrPos[0], pmrPos[1], platforms, shadowGenerator, animatedMeshes));
   hotspots.push(
     buildPramukaBuilding(scene, islandSlug, pramukaPos[0], pramukaPos[1], platforms, shadowGenerator, animatedMeshes),
+  );
+
+  // 6 Walk-In Enterable Houses across every island (Personal Study House + 5 Neighborhood Private Homes)
+  const studyHousePos = pickClearSpot(
+    [
+      [25, -22],
+      [-25, 22],
+      [31, 18],
+      [-31, -18],
+      [18, -33],
+      [-18, 33],
+    ],
+    10.8,
+    51.0,
+    21.0,
+  );
+  const houseReadPos = pickClearSpot(
+    [
+      [-35, 16],
+      [35, -16],
+      [-26, -31],
+      [26, 31],
+      [39, 8],
+      [-39, -8],
+    ],
+    10.5,
+    51.5,
+    21.5,
+  );
+  const houseArtPos = pickClearSpot(
+    [
+      [20, 35],
+      [-20, -35],
+      [36, -24],
+      [-36, 24],
+      [14, 42],
+      [-14, -42],
+    ],
+    10.5,
+    51.5,
+    21.5,
+  );
+  const houseCoastPos = pickClearSpot(
+    [
+      [76, 20],
+      [-76, -20],
+      [20, 76],
+      [-20, -76],
+      [78, -22],
+      [-78, 22],
+    ],
+    13.5,
+    88.0,
+    75.0,
+  );
+  const housePriv1Pos = pickClearSpot(
+    [
+      [-22, -26],
+      [22, 26],
+      [-32, 26],
+      [32, -26],
+      [15, -36],
+      [-15, 36],
+    ],
+    10.5,
+    51.5,
+    21.0,
+  );
+  const housePriv2Pos = pickClearSpot(
+    [
+      [-76, 24],
+      [76, -24],
+      [-26, 76],
+      [26, -76],
+      [54, 54],
+      [-54, -54],
+    ],
+    13.5,
+    88.0,
+    75.0,
+  );
+
+  buildEnterableHouse(
+    scene,
+    islandSlug,
+    {
+      houseId: 'study_house',
+      originX: studyHousePos[0],
+      originZ: studyHousePos[1],
+      wallHex: '#FEFCE8',
+      roofHex: '#F59E0B',
+      trimHex: '#0D9488',
+      rugHex: '#14B8A6',
+      signTitle: isEng ? 'MY STUDY HOUSE · OPEN' : 'RUMAH BELAJAR PRIBADI',
+      signBgHex: '#B45309',
+      signTextHex: '#FEF08A',
+      isStudyHouse: true,
+      isEng,
+    },
+    platforms,
+    hotspots,
+    shadowGenerator,
+    animatedMeshes,
+  );
+  buildEnterableHouse(
+    scene,
+    islandSlug,
+    {
+      houseId: 'house_read',
+      originX: houseReadPos[0],
+      originZ: houseReadPos[1],
+      wallHex: '#F8FAFC',
+      roofHex: '#2563EB',
+      trimHex: '#1E40AF',
+      rugHex: '#3B82F6',
+      signTitle: isEng ? 'SUNNY COTTAGE · OPEN' : 'RUMAH BACA · BISA MASUK',
+      signBgHex: '#1E3A8A',
+      isEng,
+    },
+    platforms,
+    hotspots,
+    shadowGenerator,
+    animatedMeshes,
+  );
+  buildEnterableHouse(
+    scene,
+    islandSlug,
+    {
+      houseId: 'house_art',
+      originX: houseArtPos[0],
+      originZ: houseArtPos[1],
+      wallHex: '#FFF1F2',
+      roofHex: '#E11D48',
+      trimHex: '#BE123C',
+      rugHex: '#FB7185',
+      signTitle: isEng ? 'CREATIVE VILLA · OPEN' : 'RUMAH KREATIF · BISA MASUK',
+      signBgHex: '#9F1239',
+      isEng,
+    },
+    platforms,
+    hotspots,
+    shadowGenerator,
+    animatedMeshes,
+  );
+  buildEnterableHouse(
+    scene,
+    islandSlug,
+    {
+      houseId: 'house_coast',
+      originX: houseCoastPos[0],
+      originZ: houseCoastPos[1],
+      wallHex: '#ECFDF5',
+      roofHex: '#059669',
+      trimHex: '#047857',
+      rugHex: '#10B981',
+      signTitle: isEng ? 'COASTAL VILLA · OPEN' : 'VILA PESISIR · BISA MASUK',
+      signBgHex: '#065F46',
+      isEng,
+    },
+    platforms,
+    hotspots,
+    shadowGenerator,
+    animatedMeshes,
+  );
+  buildEnterableHouse(
+    scene,
+    islandSlug,
+    {
+      houseId: 'house_priv1',
+      originX: housePriv1Pos[0],
+      originZ: housePriv1Pos[1],
+      wallHex: '#F5F3FF',
+      roofHex: '#7C3AED',
+      trimHex: '#5B21B6',
+      rugHex: '#A78BFA',
+      signTitle: isEng ? 'PRIVATE HOME A · OPEN' : 'RUMAH PRIBADI A · BISA MASUK',
+      signBgHex: '#4C1D95',
+      isEng,
+    },
+    platforms,
+    hotspots,
+    shadowGenerator,
+    animatedMeshes,
+  );
+  buildEnterableHouse(
+    scene,
+    islandSlug,
+    {
+      houseId: 'house_priv2',
+      originX: housePriv2Pos[0],
+      originZ: housePriv2Pos[1],
+      wallHex: '#FFF7ED',
+      roofHex: '#EA580C',
+      trimHex: '#C2410C',
+      rugHex: '#FB923C',
+      signTitle: isEng ? 'PRIVATE HOME B · OPEN' : 'RUMAH PRIBADI B · BISA MASUK',
+      signBgHex: '#9A3412',
+      isEng,
+    },
+    platforms,
+    hotspots,
+    shadowGenerator,
+    animatedMeshes,
   );
 
   // Eco Cleanup Challenge: 5 scattered trash pickups + 1 sorted trash bin station
@@ -9890,20 +11959,28 @@ export function buildIslandWorld(
     );
   });
 
+  const carShapeVariants: ('sedan' | 'suv' | 'sport' | 'cyber')[] = ['sedan', 'suv', 'sport', 'cyber'];
+  const islandCarShape = carShapeVariants[islandIdx % carShapeVariants.length];
   const resolvedVehicleSpots: { x: number; z: number }[] = [];
-  layout.vehicles.forEach((spot) => {
-    // Place parked starting vehicles cleanly inside the expanded town ring (R = 20..53.5) clear of roads & buildings
+  layout.vehicles.forEach((spot, vIdx) => {
+    // Place parked starting vehicles cleanly inside the expanded town ring clear of roads & buildings
     let [vx, vz] = pullInsideRoad([spot.x, spot.z], 53.5, 20.5);
-    const conflict = existingAvoidPoints.some(([ax, az]) => Math.hypot(vx - ax, vz - az) < 5.2);
+    const conflict =
+      isRoadOrFountainBelt(vx, vz) ||
+      existingAvoidPoints.some(([ax, az]) => Math.hypot(vx - ax, vz - az) < 5.2);
     if (conflict) {
-      for (const rad of [52.0, 44.0, 35.0, 26.0]) {
+      for (const rad of [46.0, 39.0, 32.0, 25.0]) {
         let foundAlt = false;
         const baseAng = Math.atan2(vz, vx);
-        for (let step = 1; step <= 20; step++) {
-          const ang = baseAng + (step % 2 === 0 ? 1 : -1) * Math.ceil(step / 2) * (Math.PI / 10);
+        for (let step = 1; step <= 24; step++) {
+          const ang = baseAng + (step % 2 === 0 ? 1 : -1) * Math.ceil(step / 2) * (Math.PI / 12);
           const cx = Math.round(Math.cos(ang) * rad * 10) / 10;
           const cz = Math.round(Math.sin(ang) * rad * 10) / 10;
-          if (!isRoadOrFountainBelt(cx, cz) && existingAvoidPoints.every(([ax, az]) => Math.hypot(cx - ax, cz - az) >= 5.2)) {
+          if (
+            !isRoadOrFountainBelt(cx, cz) &&
+            shapeDist(cx, cz) <= innerMaxSD &&
+            existingAvoidPoints.every(([ax, az]) => Math.hypot(cx - ax, cz - az) >= 5.2)
+          ) {
             vx = cx;
             vz = cz;
             foundAlt = true;
@@ -9916,6 +11993,7 @@ export function buildIslandWorld(
     existingAvoidPoints.push([vx, vz]);
     resolvedVehicleSpots.push({ x: vx, z: vz });
 
+    const carShape = spot.type === 'car' ? carShapeVariants[(islandIdx + vIdx) % carShapeVariants.length] : islandCarShape;
     const built = buildDriveableVehicleMesh(
       scene,
       `${islandSlug}_${spot.type}`,
@@ -9923,6 +12001,8 @@ export function buildIslandWorld(
       shadowGenerator,
       isEng,
       getIslandVisualTheme(islandSlug),
+      carShape,
+      islandIdx + vIdx,
     );
     const originPos = new Vector3(vx, 0, vz);
     built.node.position = originPos.clone();
@@ -9954,6 +12034,78 @@ export function buildIslandWorld(
   });
 
   const vTheme = getIslandVisualTheme(islandSlug);
+
+  // Build shape-appropriate road loops (Square & Diamond use 4-way crossroad + perimeter highways)
+  const sqCarLoop: [number, number][] = [
+    [1.7, -62.5],
+    [1.7, -14.2],
+    [14.2, -1.7],
+    [62.5, -1.7],
+    [62.5, 62.5],
+    [-1.7, 62.5],
+    [-1.7, 14.2],
+    [-14.2, 1.7],
+    [-62.5, 1.7],
+    [-62.5, -62.5],
+  ];
+  const sqOuterLoop: [number, number][] = [
+    [64.4, 64.4],
+    [64.4, -64.4],
+    [-64.4, -64.4],
+    [-64.4, 64.4],
+  ];
+  const sqBikeLoop: [number, number][] = [
+    [-59.4, -59.4],
+    [59.4, -59.4],
+    [59.4, 59.4],
+    [-59.4, 59.4],
+  ];
+  const dmCarLoop: [number, number][] = [
+    [1.7, -65.0],
+    [1.7, -14.2],
+    [14.2, -1.7],
+    [65.0, -1.7],
+    [0, 65.5],
+    [-1.7, 14.2],
+    [-14.2, 1.7],
+    [-65.0, 1.7],
+  ];
+  const dmOuterLoop: [number, number][] = [
+    [0, 67.5],
+    [67.5, 0],
+    [0, -67.5],
+    [-67.5, 0],
+  ];
+  const dmBikeLoop: [number, number][] = [
+    [0, -62.2],
+    [62.2, 0],
+    [0, 62.2],
+    [-62.2, 0],
+  ];
+
+  const makeRoadPath = (
+    kind: 'car' | 'outer' | 'bike',
+    speed: number,
+    phaseFrac: number,
+  ): PolylineActorPath | undefined => {
+    if (islandShape === 'circle') return undefined;
+    const pts =
+      islandShape === 'square'
+        ? kind === 'car'
+          ? sqCarLoop
+          : kind === 'outer'
+            ? sqOuterLoop
+            : sqBikeLoop
+        : kind === 'car'
+          ? dmCarLoop
+          : kind === 'outer'
+            ? dmOuterLoop
+            : dmBikeLoop;
+    const p = makePolylineActorPath(pts, speed, 0);
+    p.offsetDist = phaseFrac * p.totalLen;
+    return p;
+  };
+
   const mbg = buildServiceBusOrVan(
     scene,
     'mobil_mbg',
@@ -9963,6 +12115,7 @@ export function buildIslandWorld(
     vTheme.vanSignBgHex,
     vTheme.vanSignTextHex,
     shadowGenerator,
+    islandIdx,
   );
   movingActors.push({
     node: mbg.node,
@@ -9972,6 +12125,7 @@ export function buildIslandWorld(
     radiusZ: 63.5,
     angularSpeed: 0.13,
     phase: 0.5,
+    polylinePath: makeRoadPath('car', 8.5, 0.08),
     wheels: mbg.wheels,
   });
 
@@ -9980,6 +12134,7 @@ export function buildIslandWorld(
     `polisi_${islandSlug}`,
     isEng ? 'PATROL POLICE · 110' : 'MOBIL POLISI · 110',
     shadowGenerator,
+    islandIdx,
   );
   movingActors.push({
     node: policeCar.node,
@@ -9989,6 +12144,7 @@ export function buildIslandWorld(
     radiusZ: 63.5,
     angularSpeed: 0.13,
     phase: 3.65,
+    polylinePath: makeRoadPath('car', 8.8, 0.58),
     wheels: policeCar.wheels,
   });
 
@@ -10001,6 +12157,7 @@ export function buildIslandWorld(
     vTheme.busSignBgHex,
     vTheme.busSignTextHex,
     shadowGenerator,
+    islandIdx + 1,
   );
   movingActors.push({
     node: schoolBus.node,
@@ -10010,6 +12167,7 @@ export function buildIslandWorld(
     radiusZ: 66.1,
     angularSpeed: -0.11,
     phase: 0.0,
+    polylinePath: makeRoadPath('outer', -7.4, 0.0),
     wheels: schoolBus.wheels,
   });
 
@@ -10018,6 +12176,7 @@ export function buildIslandWorld(
     `damkar_${islandSlug}`,
     isEng ? 'FIRE TRUCK · 113' : 'MOBIL DAMKAR · 113',
     shadowGenerator,
+    islandIdx,
   );
   movingActors.push({
     node: fireTruck.node,
@@ -10027,6 +12186,7 @@ export function buildIslandWorld(
     radiusZ: 66.1,
     angularSpeed: -0.11,
     phase: 2.1,
+    polylinePath: makeRoadPath('outer', -7.4, 0.33),
     wheels: fireTruck.wheels,
   });
 
@@ -10035,6 +12195,7 @@ export function buildIslandWorld(
     `ambulans_${islandSlug}`,
     isEng ? 'AMBULANCE · 118' : 'MOBIL AMBULANS · 118',
     shadowGenerator,
+    islandIdx,
   );
   movingActors.push({
     node: ambulanceCar.node,
@@ -10044,10 +12205,11 @@ export function buildIslandWorld(
     radiusZ: 66.1,
     angularSpeed: -0.11,
     phase: 4.2,
+    polylinePath: makeRoadPath('outer', -7.4, 0.66),
     wheels: ambulanceCar.wheels,
   });
 
-  // 3 Pengendara Aktif (Motor, Sepeda, dan Skuter Listrik) di lajur khusus aspal (R = 61.4)
+  // 3 Pengendara Aktif (Motor, Sepeda, dan Skuter Listrik) di lajur khusus aspal
   const motoRider = buildNpcVehicleRider(
     scene,
     `moto_${islandSlug}`,
@@ -10059,6 +12221,7 @@ export function buildIslandWorld(
     vTheme.riderPants[0],
     vTheme.riderAccessories[0],
     vTheme,
+    islandIdx,
   );
   movingActors.push({
     node: motoRider.node,
@@ -10068,6 +12231,7 @@ export function buildIslandWorld(
     radiusZ: 61.4,
     angularSpeed: 0.16,
     phase: 0.2,
+    polylinePath: makeRoadPath('bike', 9.8, 0.05),
     wheels: motoRider.wheels,
     rig: motoRider.rig,
     vehiclePose: 'motorcycle',
@@ -10084,6 +12248,7 @@ export function buildIslandWorld(
     vTheme.riderPants[1],
     vTheme.riderAccessories[1],
     vTheme,
+    islandIdx + 1,
   );
   movingActors.push({
     node: bikeRider.node,
@@ -10093,6 +12258,7 @@ export function buildIslandWorld(
     radiusZ: 61.4,
     angularSpeed: 0.16,
     phase: 2.3,
+    polylinePath: makeRoadPath('bike', 9.8, 0.38),
     wheels: bikeRider.wheels,
     rig: bikeRider.rig,
     vehiclePose: 'bicycle',
@@ -10109,6 +12275,7 @@ export function buildIslandWorld(
     vTheme.riderPants[2],
     vTheme.riderAccessories[2],
     vTheme,
+    islandIdx,
   );
   movingActors.push({
     node: scooterRider.node,
@@ -10118,6 +12285,7 @@ export function buildIslandWorld(
     radiusZ: 61.4,
     angularSpeed: 0.16,
     phase: 4.4,
+    polylinePath: makeRoadPath('bike', 9.8, 0.71),
     wheels: scooterRider.wheels,
     rig: scooterRider.rig,
     vehiclePose: 'scooter',
@@ -10260,7 +12428,7 @@ export function buildIslandWorld(
       { diameter: 18, height: 0.16, tessellation: 20 },
       scene,
     );
-    harmonyPlaza.position = new Vector3(0, 0.04, -24.5);
+    harmonyPlaza.position = new Vector3(stagePos[0], 0.04, stagePos[1]);
     harmonyPlaza.material = mat(scene, 'harmonyPlazaMat', '#FEF3C7');
     harmonyPlaza.receiveShadows = true;
 
@@ -10280,7 +12448,7 @@ export function buildIslandWorld(
       'Tetua Dharma · Level 5',
       shadowGenerator,
     );
-    dharmaRig.root.position = new Vector3(0, 0, -21.5);
+    dharmaRig.root.position = new Vector3(stageNpcPos[0], 0, stageNpcPos[1]);
     npcRigs.push(dharmaRig);
 
     hotspots.push({
@@ -10288,7 +12456,7 @@ export function buildIslandWorld(
       kind: 'npc',
       label: 'Tetua Bijak Dharma',
       sublabel: 'Tekan [E] untuk Misi Level 5: Harmoni Iman & Akhlak',
-      position: new Vector3(0, 0, -21.5),
+      position: new Vector3(stageNpcPos[0], 0, stageNpcPos[1]),
       radius: 3.6,
       questCode: 'SQ-HARMONY-01',
     });
@@ -10405,11 +12573,19 @@ export function buildIslandWorld(
     const cfg = landmarkConfig[islandSlug] || landmarkConfig['literacy-island'];
 
     const stage = MeshBuilder.CreateCylinder('stage', { diameter: 20, height: 0.45, tessellation: 16 }, scene);
-    stage.position = new Vector3(0, 0.22, -24.5);
+    stage.position = new Vector3(stagePos[0], 0.22, stagePos[1]);
     stage.material = mat(scene, 'stageMat', '#FFFFFF');
     stage.receiveShadows = true;
 
-    buildIslandUniqueMonument(scene, layout.landmarkStyle, cfg.color, shadowGenerator, animatedMeshes);
+    buildIslandUniqueMonument(
+      scene,
+      layout.landmarkStyle,
+      cfg.color,
+      shadowGenerator,
+      animatedMeshes,
+      monPos[0],
+      monPos[1],
+    );
 
     if (isEng) {
       buildEnglishObjectsShowcase(scene, shadowGenerator, animatedMeshes);
@@ -10438,7 +12614,7 @@ export function buildIslandWorld(
       cfg.npcTitle,
       shadowGenerator,
     );
-    npcRig.root.position = new Vector3(0, 0.45, -20.5);
+    npcRig.root.position = new Vector3(stageNpcPos[0], 0.45, stageNpcPos[1]);
     npcRigs.push(npcRig);
 
     hotspots.push({
@@ -10448,7 +12624,7 @@ export function buildIslandWorld(
       sublabel: isEng
         ? 'Press [E] to start the English Village Quest (Indonesian guide · Grades 7–9)!'
         : 'Tekan [E] untuk memulai tantangan utama pulau ini',
-      position: new Vector3(0, 0, -20.5),
+      position: new Vector3(stageNpcPos[0], 0, stageNpcPos[1]),
       radius: 3.8,
       questCode: cfg.questCode,
     });
@@ -10461,7 +12637,20 @@ export function buildIslandWorld(
     hotspots.push(
       buildPortal(scene, 'p_next', np.x, np.z, cfg.color, cfg.nextLabel, cfg.nextIsland, animatedMeshes, isEng),
     );
-    hotspots.push(buildKnowledgeStar(scene, `${islandSlug}_star`, 24, 30, animatedMeshes, isEng));
+    const starPos = pickClearSpot(
+      [
+        [24, 30],
+        [-24, 30],
+        [26, -24],
+        [-26, -24],
+        [34, 18],
+        [-34, -18],
+      ],
+      6.5,
+      49.0,
+      20.5,
+    );
+    hotspots.push(buildKnowledgeStar(scene, `${islandSlug}_star`, starPos[0], starPos[1], animatedMeshes, isEng));
   }
 
   // Special Search Mission: Tuan Guru with live multi-stop tour (pauses, sea viewing, visiting buildings & climbing tall building!)
@@ -10489,8 +12678,14 @@ export function buildIslandWorld(
     { x: safeClockPos[0], z: safeClockPos[1], rx: 2.5, rz: 2.5 },
     { x: safeTower5Pos[0] - 0.5, z: safeTower5Pos[1] + 0.6, rx: 6.2, rz: 4.5 },
     { x: safeTrashBinPos[0], z: safeTrashBinPos[1], rx: 2.6, rz: 1.6 },
-    { x: safeCivic.hospitalPos[0] + 0.8, z: safeCivic.hospitalPos[1], rx: 4.8, rz: 2.9 },
-    { x: safeCivic.libraryPos[0] - 0.8, z: safeCivic.libraryPos[1], rx: 4.8, rz: 2.9 },
+    { x: safeCivic.hospitalPos[0] + 0.9, z: safeCivic.hospitalPos[1], rx: 5.5, rz: 3.6 },
+    { x: safeCivic.libraryPos[0] - 0.9, z: safeCivic.libraryPos[1], rx: 5.5, rz: 3.6 },
+    { x: studyHousePos[0], z: studyHousePos[1], rx: 3.9, rz: 3.4 },
+    { x: houseReadPos[0], z: houseReadPos[1], rx: 3.9, rz: 3.4 },
+    { x: houseArtPos[0], z: houseArtPos[1], rx: 3.9, rz: 3.4 },
+    { x: houseCoastPos[0], z: houseCoastPos[1], rx: 3.9, rz: 3.4 },
+    { x: housePriv1Pos[0], z: housePriv1Pos[1], rx: 3.9, rz: 3.4 },
+    { x: housePriv2Pos[0], z: housePriv2Pos[1], rx: 3.9, rz: 3.4 },
     { x: safeCivic.policePos[0], z: safeCivic.policePos[1], rx: 2.8, rz: 2.4 },
     { x: safeCivic.firePos[0] + 0.7, z: safeCivic.firePos[1], rx: 4.3, rz: 2.7 },
     { x: safeTallBuildingPos[0], z: safeTallBuildingPos[1], rx: 6.8, rz: 6.8 },
@@ -10513,9 +12708,12 @@ export function buildIslandWorld(
   if (islandSlug === 'smile-central') {
     buildingObstacles.push({ x: 0, z: -27.5, rx: 6.2, rz: 6.2 }, { x: -10.5, z: -21.0, rx: 2.6, rz: 1.5 });
   } else if (islandSlug === 'harmony-island') {
-    buildingObstacles.push({ x: 0, z: -21.5, rx: 2.2, rz: 2.2 });
+    buildingObstacles.push({ x: stageNpcPos[0], z: stageNpcPos[1], rx: 2.2, rz: 2.2 });
   } else {
-    buildingObstacles.push({ x: 0, z: -30.5, rx: 3.6, rz: 3.6 }, { x: 0, z: -20.5, rx: 1.8, rz: 1.8 });
+    buildingObstacles.push(
+      { x: monPos[0], z: monPos[1], rx: 3.6, rz: 3.6 },
+      { x: stageNpcPos[0], z: stageNpcPos[1], rx: 1.8, rz: 1.8 },
+    );
     if (isEng) {
       buildingObstacles.push(
         { x: 0, z: -18.5, rx: 4.2, rz: 1.2 },
@@ -10550,17 +12748,15 @@ export function buildIslandWorld(
     return null;
   };
 
-  // Ensure every ground-level pickup (coins, park map keys, trash) is safely clear of fountain, both circular roads & buildings
+  // Ensure every ground-level pickup (coins, park map keys, trash) is safely clear of fountain, roads & buildings
   const isPickupClear = (x: number, z: number) => {
-    const r = Math.hypot(x, z);
-    if (r < 6.6) return false;
-    if (r >= 9.5 && r <= 16.6) return false;
-    if (r >= 56.2 && r <= 71.2) return false;
-    if (r > islandRadius - 2.6) return false;
+    if (Math.hypot(x, z) < 6.6) return false;
+    if (isRoadOrFountainBelt(x, z)) return false;
+    if (!isInsideShape(islandShape, x, z, islandRadius - 2.6)) return false;
     return !hitsObstacle(x, z, 1.55);
   };
   for (const h of hotspots) {
-    if ((h.kind === 'trash' || h.kind === 'key' || h.kind === 'coin') && h.position.y < 1.5) {
+    if ((h.kind === 'trash' || h.kind === 'key' || h.kind === 'coin') && h.position.y < 1.5 && !h.id.includes('_indoor_')) {
       if (!isPickupClear(h.position.x, h.position.z)) {
         const baseX = h.position.x;
         const baseZ = h.position.z;
@@ -10578,11 +12774,13 @@ export function buildIslandWorld(
           if (resolved) break;
         }
         if (!resolved) {
-          for (const ringR of [22, 30, 38, 46, 8]) {
+          for (const ringR of [22, 30, 38, 46, 80, 8]) {
             for (let i = 0; i < 16; i++) {
               const ang = (i / 16) * Math.PI * 2;
-              const cx = Math.cos(ang) * ringR;
-              const cz = Math.sin(ang) * ringR;
+              const [cx, cz] =
+                ringR <= 10
+                  ? [Math.cos(ang) * ringR, Math.sin(ang) * ringR]
+                  : getCoastalPoint(islandShape, ringR, ang, 0);
               if (isPickupClear(cx, cz)) {
                 resolved = [cx, cz];
                 break;
@@ -10604,12 +12802,9 @@ export function buildIslandWorld(
   }
 
   const isClearOfSpecialZones = (x: number, z: number) => {
-    const r = Math.hypot(x, z);
-    // Keep central fountain plaza (R < 9.5), inner center road (R = 9.5..16.8), and outer ring road (R = 56.2..71.2) clear of trees
-    if (r < 9.5) return false;
-    if (r >= 9.5 && r <= 16.8) return false;
-    if (r >= 56.2 && r <= 71.2) return false;
-    if (r > islandRadius - 2.2) return false;
+    if (Math.hypot(x, z) < 9.5) return false;
+    if (isRoadOrFountainBelt(x, z)) return false;
+    if (!isInsideShape(islandShape, x, z, islandRadius - 2.4)) return false;
     if (hitsObstacle(x, z, 2.2)) return false;
     if (Math.hypot(x - safeTuanGuruPos[0], z - safeTuanGuruPos[1]) < 4.5) return false;
     if (safeBackPortal && Math.hypot(x - safeBackPortal.x, z - safeBackPortal.z) < 4.8) return false;
@@ -10648,12 +12843,13 @@ export function buildIslandWorld(
     if (isClearOfSpecialZones(sx, sz)) buildBambooCluster(scene, sx, sz, 1.0, shadowGenerator);
   }
 
-  // Diverse new tree species across inner greenbelts (R = 23..53) and outer coastal parks (R = 74..96)
+  // Diverse new tree species across inner greenbelts and outer coastal parks
   for (let i = 0; i < 16; i++) {
     const ang = (i / 16) * Math.PI * 2 + 0.18;
     const rad = i % 2 === 0 ? 27.5 : 46.5;
-    const tx = Math.round(Math.cos(ang) * rad);
-    const tz = Math.round(Math.sin(ang) * rad);
+    const [cx, cz] = getCoastalPoint(islandShape, rad, ang, 0);
+    const tx = Math.round(cx);
+    const tz = Math.round(cz);
     if (isClearOfSpecialZones(tx, tz)) {
       if (i % 4 === 0) buildBanyanTree(scene, tx, tz, 1.05, shadowGenerator);
       else if (i % 4 === 1) buildCypressTree(scene, tx, tz, 1.08, shadowGenerator);
@@ -10663,9 +12859,21 @@ export function buildIslandWorld(
   }
   for (let i = 0; i < 20; i++) {
     const ang = (i / 20) * Math.PI * 2 + 0.12;
-    const rad = i % 3 === 0 ? 75.5 : i % 3 === 1 ? 87.5 : 93.5;
-    const tx = Math.round(Math.cos(ang) * rad);
-    const tz = Math.round(Math.sin(ang) * rad);
+    const rad =
+      islandShape === 'diamond'
+        ? i % 3 === 0
+          ? 79.5
+          : i % 3 === 1
+            ? 91.5
+            : 98.5
+        : i % 3 === 0
+          ? 75.5
+          : i % 3 === 1
+            ? 87.5
+            : 93.5;
+    const [cx, cz] = getCoastalPoint(islandShape, rad, ang, 0);
+    const tx = Math.round(cx);
+    const tz = Math.round(cz);
     if (isClearOfSpecialZones(tx, tz)) {
       if (i % 5 === 0) buildBanyanTree(scene, tx, tz, 1.15, shadowGenerator);
       else if (i % 5 === 1) buildCypressTree(scene, tx, tz, 1.15, shadowGenerator);
@@ -10677,16 +12885,20 @@ export function buildIslandWorld(
 
   // Surround buildings and parks with bright flower planter beds (strictly clear of roads & doors)
   const isFlowerClear = (fx: number, fz: number) => {
-    const r = Math.hypot(fx, fz);
-    if (r < 6.4) return false;
-    if (r >= 9.8 && r <= 16.2) return false;
-    if (r >= 56.8 && r <= 70.6) return false;
-    if (r > islandRadius - 2.0) return false;
+    if (Math.hypot(fx, fz) < 6.4) return false;
+    if (isRoadOrFountainBelt(fx, fz)) return false;
+    if (!isInsideShape(islandShape, fx, fz, islandRadius - 2.2)) return false;
     return !hitsObstacle(fx, fz, 0.7);
   };
   const fPal = visualTheme.flowerPalettes;
-  surroundBuildingWithFlowers(scene, safeCivic.hospitalPos[0], safeCivic.hospitalPos[1], 3.3, 2.5, isFlowerClear, fPal);
-  surroundBuildingWithFlowers(scene, safeCivic.libraryPos[0], safeCivic.libraryPos[1], 3.3, 2.5, isFlowerClear, fPal);
+  surroundBuildingWithFlowers(scene, safeCivic.hospitalPos[0], safeCivic.hospitalPos[1], 4.0, 3.2, isFlowerClear, fPal);
+  surroundBuildingWithFlowers(scene, safeCivic.libraryPos[0], safeCivic.libraryPos[1], 4.0, 3.2, isFlowerClear, fPal);
+  surroundBuildingWithFlowers(scene, studyHousePos[0], studyHousePos[1], 3.5, 3.0, isFlowerClear, fPal);
+  surroundBuildingWithFlowers(scene, houseReadPos[0], houseReadPos[1], 3.5, 3.0, isFlowerClear, fPal);
+  surroundBuildingWithFlowers(scene, houseArtPos[0], houseArtPos[1], 3.5, 3.0, isFlowerClear, fPal);
+  surroundBuildingWithFlowers(scene, houseCoastPos[0], houseCoastPos[1], 3.5, 3.0, isFlowerClear, fPal);
+  surroundBuildingWithFlowers(scene, housePriv1Pos[0], housePriv1Pos[1], 3.5, 3.0, isFlowerClear, fPal);
+  surroundBuildingWithFlowers(scene, housePriv2Pos[0], housePriv2Pos[1], 3.5, 3.0, isFlowerClear, fPal);
   surroundBuildingWithFlowers(scene, safeCivic.policePos[0], safeCivic.policePos[1], 2.4, 2.0, isFlowerClear, fPal);
   surroundBuildingWithFlowers(scene, safeCivic.firePos[0], safeCivic.firePos[1], 3.1, 2.4, isFlowerClear, fPal);
   surroundBuildingWithFlowers(scene, safeHabitPos[0], safeHabitPos[1], 2.0, 1.7, isFlowerClear, fPal);
@@ -10735,11 +12947,10 @@ export function buildIslandWorld(
     const inwardX = cx - (cx / dirLen) * minD;
     const inwardZ = cz - (cz / dirLen) * minD;
     const isSpotClear = (x: number, z: number) => {
-      const r = Math.hypot(x, z);
-      if (r > islandRadius - 2.0) return false;
-      if (r < 16.8) return false; // Stay clear of center fountain & inner road
-      if (!allowOuter && r >= 55.8) return false;
-      if (allowOuter && r >= 55.8 && r <= 71.8) return false;
+      if (!isInsideShape(islandShape, x, z, islandRadius - 2.4)) return false;
+      if (Math.hypot(x, z) < 16.8) return false;
+      if (!allowOuter && shapeDist(x, z) > innerMaxSD + 1.5) return false;
+      if (allowOuter && isRoadOrFountainBelt(x, z)) return false;
       return !hitsObstacle(x, z, 1.25);
     };
 
@@ -10766,20 +12977,18 @@ export function buildIslandWorld(
     for (let i = 0; i < count; i++) {
       const step = reverse ? count - 1 - i : i;
       const ang = (step / count) * Math.PI * 2;
-      let px = Math.cos(ang) * rad;
-      let pz = Math.sin(ang) * rad;
+      let [px, pz] = getCoastalPoint(islandShape, rad, ang, 0);
       if (hitsObstacle(px, pz, 1.35)) {
         const alt = pickNearestClearPointAround(px, pz, 2.5, false);
         px = alt[0];
         pz = alt[1];
       }
-      const pr = Math.hypot(px, pz);
-      if (!hitsObstacle(px, pz, 1.2) && pr >= 16.8 && pr <= 55.5) {
+      if (!hitsObstacle(px, pz, 1.2) && Math.hypot(px, pz) >= 16.8 && shapeDist(px, pz) <= innerMaxSD + 1.5) {
         pts.push({
           x: px,
           y: 0,
           z: pz,
-          pauseSec: i % 3 === 0 ? 1.8 : 0,
+          pauseSec: i % 3 === 0 && !isRoadOrFountainBelt(px, pz) ? 1.8 : 0,
         });
       }
     }
@@ -10787,7 +12996,7 @@ export function buildIslandWorld(
   };
 
   const walker1Waypoints = buildRingWaypoints(18.2, 12, false);
-  const walker2Waypoints = buildRingWaypoints(51.5, 16, true);
+  const walker2Waypoints = buildRingWaypoints(Math.min(48.5, innerMaxSD - 1.5), 16, true);
   if (walker1Waypoints.length > 0) {
     walker1.root.position.set(walker1Waypoints[0].x, 0, walker1Waypoints[0].z);
   }
@@ -10801,32 +13010,32 @@ export function buildIslandWorld(
 
   // Pick a clear coastal overlook spot facing the sea (away from piers and sunbathers)
   const seaAngles = [1.0, 1.7, 3.3, 5.4, 0.1];
-  let seaSpot: [number, number] = [Math.round(Math.cos(1.0) * (islandRadius - 3.0)), Math.round(Math.sin(1.0) * (islandRadius - 3.0))];
+  let seaSpot: [number, number] = getCoastalPoint(islandShape, islandRadius - 3.2, 1.0, 0);
   for (const ang of seaAngles) {
-    const sx = Math.cos(ang) * (islandRadius - 2.5);
-    const sz = Math.sin(ang) * (islandRadius - 2.5);
+    const [sx, sz] = getCoastalPoint(islandShape, islandRadius - 2.8, ang, 0);
     if (!hitsObstacle(sx, sz, 2.0) && Math.hypot(sx - fishingPos[0], sz - fishingPos[1]) > 12 && Math.hypot(sx - boatRacePos[0], sz - boatRacePos[1]) > 12) {
       seaSpot = [sx, sz];
       break;
     }
   }
-  // Helper to safely cross the outer ring road (R = 60.3..67.7) perpendicularly or walk along outer boulevard (R ~ 73.5)
+  // Helper to safely cross the outer perimeter highway cleanly or walk along outer boulevard
+  const outerWalkThresh = islandShape === 'diamond' ? 75.5 : 70.5;
+  const outerWalkSD = islandShape === 'diamond' ? 78.5 : 73.5;
+  const innerWalkSD = innerMaxSD - 0.5;
   const addSafeTransition = (fromX: number, fromZ: number, toX: number, toZ: number) => {
-    const rFrom = Math.hypot(fromX, fromZ);
-    const rTo = Math.hypot(toX, toZ);
+    const rFrom = shapeDist(fromX, fromZ);
+    const rTo = shapeDist(toX, toZ);
     const angFrom = Math.atan2(fromZ, fromX);
     const angTo = Math.atan2(toZ, toX);
     let dAng = angTo - angFrom;
     while (dAng > Math.PI) dAng -= Math.PI * 2;
     while (dAng < -Math.PI) dAng += Math.PI * 2;
 
-    if (rFrom > 69 && rTo > 69 && Math.abs(dAng) > 0.55) {
-      // Walk smoothly along the outer park promenade (R ~ 73.5) instead of cutting across town/road
+    if (rFrom > outerWalkThresh && rTo > outerWalkThresh && Math.abs(dAng) > 0.55) {
       const steps = Math.max(2, Math.ceil(Math.abs(dAng) / 0.5));
       for (let s = 1; s < steps; s++) {
         const a = angFrom + (dAng * s) / steps;
-        let mx = Math.cos(a) * 73.5;
-        let mz = Math.sin(a) * 73.5;
+        let [mx, mz] = getCoastalPoint(islandShape, outerWalkSD, a, 0);
         if (hitsObstacle(mx, mz, 1.3)) {
           const alt = pickNearestClearPointAround(mx, mz, 2.5, true);
           mx = alt[0];
@@ -10837,31 +13046,27 @@ export function buildIslandWorld(
       return;
     }
 
-    if ((rFrom > 69 && rTo < 58) || (rFrom < 58 && rTo > 69)) {
-      const crossAng = rFrom > 69 ? angFrom : angTo;
-      if (Math.abs(dAng) > 0.55 && rFrom > 69) {
+    if ((rFrom > outerWalkThresh && rTo < innerMaxSD + 3) || (rFrom < innerMaxSD + 3 && rTo > outerWalkThresh)) {
+      const crossAng = rFrom > outerWalkThresh ? angFrom : angTo;
+      if (Math.abs(dAng) > 0.55 && rFrom > outerWalkThresh) {
         const steps = Math.max(2, Math.ceil(Math.abs(dAng) / 0.5));
         for (let s = 1; s <= steps; s++) {
           const a = angFrom + (dAng * s) / steps;
-          const mx = Math.cos(a) * 73.5;
-          const mz = Math.sin(a) * 73.5;
+          const [mx, mz] = getCoastalPoint(islandShape, outerWalkSD, a, 0);
           if (!hitsObstacle(mx, mz, 1.2)) {
             tuanGuruWaypoints.push({ x: mx, y: 0, z: mz, pauseSec: 0 });
           }
         }
-        const inX = Math.cos(angTo) * 54.5;
-        const inZ = Math.sin(angTo) * 54.5;
+        const [inX, inZ] = getCoastalPoint(islandShape, innerWalkSD, angTo, 0);
         if (!hitsObstacle(inX, inZ, 1.2)) {
           tuanGuruWaypoints.push({ x: inX, y: 0, z: inZ, pauseSec: 0 });
         }
         return;
       }
-      const firstR = rFrom > 69 ? 73.5 : 54.5;
-      const secondR = rFrom > 69 ? 54.5 : 73.5;
-      const p1x = Math.cos(crossAng) * firstR;
-      const p1z = Math.sin(crossAng) * firstR;
-      const p2x = Math.cos(crossAng) * secondR;
-      const p2z = Math.sin(crossAng) * secondR;
+      const firstSD = rFrom > outerWalkThresh ? outerWalkSD : innerWalkSD;
+      const secondSD = rFrom > outerWalkThresh ? innerWalkSD : outerWalkSD;
+      const [p1x, p1z] = getCoastalPoint(islandShape, firstSD, crossAng, 0);
+      const [p2x, p2z] = getCoastalPoint(islandShape, secondSD, crossAng, 0);
       if (!hitsObstacle(p1x, p1z, 1.2)) tuanGuruWaypoints.push({ x: p1x, y: 0, z: p1z, pauseSec: 0 });
       if (!hitsObstacle(p2x, p2z, 1.2)) tuanGuruWaypoints.push({ x: p2x, y: 0, z: p2z, pauseSec: 0 });
     }
@@ -10897,8 +13102,8 @@ export function buildIslandWorld(
     { pos: uksPos, standDist: 4.1 },
     { pos: pmrPos, standDist: 4.1 },
     { pos: pramukaPos, standDist: 4.3 },
-    { pos: safeCivic.libraryPos, standDist: 4.9 },
-    { pos: safeCivic.hospitalPos, standDist: 4.9 },
+    { pos: safeCivic.libraryPos, standDist: 5.7 },
+    { pos: safeCivic.hospitalPos, standDist: 5.7 },
     { pos: safeCivic.policePos, standDist: 4.0 },
     { pos: safeCivic.firePos, standDist: 4.6 },
     { pos: marketPos, standDist: 3.9 },
@@ -11011,11 +13216,24 @@ export function buildIslandWorld(
       fn(dt, timeAcc);
     }
     for (const actor of movingActors) {
-      const theta = actor.phase + timeAcc * actor.angularSpeed;
-      const x = actor.centerX + Math.cos(theta) * actor.radiusX;
-      const z = actor.centerZ + Math.sin(theta) * actor.radiusZ;
-      const dx = -Math.sin(theta) * actor.radiusX * actor.angularSpeed;
-      const dz = Math.cos(theta) * actor.radiusZ * actor.angularSpeed;
+      let x: number;
+      let z: number;
+      let dx: number;
+      let dz: number;
+      if (actor.polylinePath) {
+        const sampled = samplePolylineLoop(actor.polylinePath, timeAcc);
+        x = sampled.x;
+        z = sampled.z;
+        const spd = Math.abs(actor.polylinePath.speed);
+        dx = sampled.dx * spd;
+        dz = sampled.dz * spd;
+      } else {
+        const theta = actor.phase + timeAcc * actor.angularSpeed;
+        x = actor.centerX + Math.cos(theta) * actor.radiusX;
+        z = actor.centerZ + Math.sin(theta) * actor.radiusZ;
+        dx = -Math.sin(theta) * actor.radiusX * actor.angularSpeed;
+        dz = Math.cos(theta) * actor.radiusZ * actor.angularSpeed;
+      }
 
       actor.node.position.x = x;
       actor.node.position.z = z;
@@ -11089,8 +13307,12 @@ export function buildIslandWorld(
         const nearR = Math.hypot(nearX, nearZ);
         const farR = Math.hypot(farX, farZ);
         const inBounds =
-          (!keepInsideTown || (nearR > 16.5 && farR > 16.5 && nearR < 55.6 && farR < 55.8)) &&
-          farR < islandRadius - 2.0;
+          (!keepInsideTown ||
+            (nearR > 16.5 &&
+              farR > 16.5 &&
+              shapeDist(nearX, nearZ) < innerMaxSD + 2.5 &&
+              shapeDist(farX, farZ) < innerMaxSD + 2.5)) &&
+          isInsideShape(islandShape, farX, farZ, islandRadius - 2.0);
         if (inBounds && !hitsObstacle(nearX, nearZ, 1.05) && !hitsObstacle(farX, farZ, 1.0)) {
           return [ux, uz];
         }
@@ -11157,10 +13379,12 @@ export function buildIslandWorld(
       if (!wp.ignoreObstacles && pos.y < 0.3) {
         if (gw.roamTimer > 0) {
           gw.roamTimer -= dt;
-          const nextRoamR = Math.hypot(pos.x + gw.roamDirX * 1.4, pos.z + gw.roamDirZ * 1.4);
+          const nextX = pos.x + gw.roamDirX * 1.4;
+          const nextZ = pos.z + gw.roamDirZ * 1.4;
+          const nextRoamR = Math.hypot(nextX, nextZ);
           if (
-            !hitsObstacle(pos.x + gw.roamDirX * 1.4, pos.z + gw.roamDirZ * 1.4, 1.0) &&
-            (!gw.keepInsideTown || (nextRoamR > 16.5 && nextRoamR < 55.8))
+            !hitsObstacle(nextX, nextZ, 1.0) &&
+            (!gw.keepInsideTown || (nextRoamR > 16.5 && shapeDist(nextX, nextZ) < innerMaxSD + 2.5))
           ) {
             dirX = gw.roamDirX;
             dirZ = gw.roamDirZ;
@@ -11212,9 +13436,11 @@ export function buildIslandWorld(
         }
         if (gw.keepInsideTown) {
           const rNow = Math.hypot(pos.x, pos.z);
-          if (rNow > 55.8) {
-            pos.x *= 55.8 / rNow;
-            pos.z *= 55.8 / rNow;
+          const sdNow = shapeDist(pos.x, pos.z);
+          const townCap = innerMaxSD + 2.5;
+          if (sdNow > townCap) {
+            pos.x *= townCap / sdNow;
+            pos.z *= townCap / sdNow;
           } else if (rNow > 0.01 && rNow < 16.5) {
             pos.x *= 16.5 / rNow;
             pos.z *= 16.5 / rNow;
@@ -11280,6 +13506,7 @@ export function buildIslandWorld(
     'trash_bin',
     'tall_building',
     'education_office',
+    'study_house',
     'lighthouse',
     'maze_start',
     'npc',
@@ -11335,9 +13562,11 @@ export function buildIslandWorld(
           const diam =
             h.kind === 'tall_building'
               ? 14.5
-              : h.kind === 'hospital' || h.kind === 'library' || h.kind === 'fire' || h.kind === 'english_village'
-                ? 8.0
-                : 5.4;
+              : h.kind === 'hospital' || h.kind === 'library'
+                ? 9.2
+                : h.kind === 'fire' || h.kind === 'english_village' || h.kind === 'study_house'
+                  ? 8.0
+                  : 5.4;
           const halo = MeshBuilder.CreateTorus(
             `doneHalo_${h.id}`,
             { diameter: diam, thickness: 0.16, tessellation: 24 },
@@ -11360,6 +13589,7 @@ export function buildIslandWorld(
     const tgPos = tuanGuruHandle.rig.root.position;
     return {
       islandRadius,
+      islandShape,
       player: { x: playerPos.x, y: playerPos.y, z: playerPos.z, ry: playerRy },
       tuanGuru: { x: tgPos.x, y: tgPos.y, z: tgPos.z },
       buildings: radarBuildings,
@@ -11374,15 +13604,30 @@ export function buildIslandWorld(
     };
   };
 
+  const enterableInteriors: EnterableInteriorZone[] = [
+    { x: safeTallBuildingPos[0], z: safeTallBuildingPos[1], rx: 6.1, rz: 6.1, maxY: 12.6 },
+    { x: educationOfficePos[0], z: educationOfficePos[1], rx: 6.3, rz: 5.8, maxY: 9.8 },
+    { x: safeCivic.hospitalPos[0], z: safeCivic.hospitalPos[1], rx: 3.9, rz: 3.2, maxY: 3.55 },
+    { x: safeCivic.libraryPos[0], z: safeCivic.libraryPos[1], rx: 3.9, rz: 3.2, maxY: 3.45 },
+    { x: studyHousePos[0], z: studyHousePos[1], rx: 3.5, rz: 3.0, maxY: 4.1 },
+    { x: houseReadPos[0], z: houseReadPos[1], rx: 3.5, rz: 3.0, maxY: 4.1 },
+    { x: houseArtPos[0], z: houseArtPos[1], rx: 3.5, rz: 3.0, maxY: 4.1 },
+    { x: houseCoastPos[0], z: houseCoastPos[1], rx: 3.5, rz: 3.0, maxY: 4.1 },
+    { x: housePriv1Pos[0], z: housePriv1Pos[1], rx: 3.5, rz: 3.0, maxY: 4.1 },
+    { x: housePriv2Pos[0], z: housePriv2Pos[1], rx: 3.5, rz: 3.0, maxY: 4.1 },
+  ];
+
   return {
     hotspots,
     platforms,
+    enterableInteriors,
     pierZones,
     vehicles,
     npcRigs,
     animatedMeshes,
     shadowGenerator,
     islandRadius,
+    islandShape,
     tallBuildingCenter: safeTallBuildingPos,
     mazeCenter: safeMazePos,
     updateClockDisplay: clockTower.updateClock,

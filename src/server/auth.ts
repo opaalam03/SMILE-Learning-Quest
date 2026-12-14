@@ -1,12 +1,36 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { classes, schools, users, type AvatarConfig } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 
-const RUNTIME_SESSION_SECRET =
-  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+function loadOrCreateRuntimeSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  const secretPath = path.join(os.tmpdir(), 'smilequest-session.secret');
+  try {
+    const existing = fs.readFileSync(secretPath, 'utf8').trim();
+    if (existing.length >= 32) {
+      return existing;
+    }
+  } catch {
+    // create below
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.writeFileSync(secretPath, generated, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // ignore if tmpdir is read-only
+  }
+  return generated;
+}
+
+const RUNTIME_SESSION_SECRET = loadOrCreateRuntimeSessionSecret();
 
 export const DEFAULT_AVATAR: AvatarConfig = {
   gender: 'male',
@@ -179,11 +203,30 @@ export async function getOrCreateFirebaseUser(
   return sanitizeUser(inserted[0]);
 }
 
-export async function authenticateToken(token: string): Promise<SafeUser | null> {
-  if (!token) return null;
+export function isLikelyFirebaseJwt(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed || trimmed.startsWith('sq.')) return false;
+  const parts = trimmed.split('.');
+  if (parts.length !== 3) return false;
+  if (!parts[0] || !parts[1] || !parts[2]) return false;
+  try {
+    const headerJson = Buffer.from(parts[0], 'base64url').toString('utf8');
+    const header = JSON.parse(headerJson) as { alg?: unknown; kid?: unknown };
+    return typeof header?.alg === 'string' && typeof header?.kid === 'string';
+  } catch {
+    return false;
+  }
+}
 
-  const sessionPayload = verifySessionToken(token);
-  if (sessionPayload) {
+export async function authenticateToken(token: string): Promise<SafeUser | null> {
+  const cleanToken = typeof token === 'string' ? token.trim() : '';
+  if (!cleanToken || cleanToken === 'null' || cleanToken === 'undefined') {
+    return null;
+  }
+
+  if (cleanToken.startsWith('sq.')) {
+    const sessionPayload = verifySessionToken(cleanToken);
+    if (!sessionPayload) return null;
     const rows = await db
       .select()
       .from(users)
@@ -193,8 +236,12 @@ export async function authenticateToken(token: string): Promise<SafeUser | null>
     return sanitizeUser(rows[0]);
   }
 
+  if (!isLikelyFirebaseJwt(cleanToken)) {
+    return null;
+  }
+
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await adminAuth.verifyIdToken(cleanToken);
     return await getOrCreateFirebaseUser(
       decoded.uid,
       decoded.email || `${decoded.uid}@smilelearningquest.local`,

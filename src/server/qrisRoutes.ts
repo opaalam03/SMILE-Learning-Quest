@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { db, hasSqlConfig } from '../db/index.ts';
 import { gameConfig, users } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { requireAuth, requireRole, sanitizeUser, type AuthRequest } from './auth.ts';
+import { isLikelyFirebaseJwt, requireAuth, requireRole, sanitizeUser, type AuthRequest } from './auth.ts';
 
 function requireSqlDb(_req: AuthRequest, res: Response, next: NextFunction) {
   if (!hasSqlConfig()) {
@@ -336,23 +336,10 @@ export function registerQrisRoutes(app: Express) {
             latestReadyCode = ready.assignedCode;
           }
         }
-      } else if (queryWaNorm.length >= 8) {
-        const allReports = await getStoredReports();
-        myReports = allReports
-          .filter((r) => normalizeWaServer(r.waNumber) === queryWaNorm)
-          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
-          .slice(0, 3)
-          .map((r) => ({
-            id: r.id,
-            uniqueNominal: r.uniqueNominal || r.baseNominal || 30000,
-            status: r.status,
-            assignedCode: r.assignedCode || '',
-            createdAtMs: r.createdAtMs || Date.now(),
-          }));
-        const ready = myReports.find((r) => r.status === 'ready_to_send' && r.assignedCode);
-        if (ready) {
-          latestReadyCode = ready.assignedCode;
-        }
+      } else {
+        // Unauthenticated requests only receive public merchant QRIS settings, never user report/code status
+        myReports = [];
+        latestReadyCode = '';
       }
 
       res.json({
@@ -414,6 +401,21 @@ export function registerQrisRoutes(app: Express) {
       };
 
       const existingReports = await getStoredReports();
+      const normWa = normalizeWaServer(waNumber);
+      const recentPending = existingReports.find((r) => {
+        if (r.status !== 'pending' || nowMs - (r.createdAtMs || 0) >= 60_000) return false;
+        if (r.uid === effectiveUid || r.uid === authUser.uid || r.altUid === authUser.uid) return true;
+        if (senderEmail && (r.senderEmail || '').trim().toLowerCase() === senderEmail) return true;
+        if (normWa.length >= 8 && normalizeWaServer(r.waNumber) === normWa) return true;
+        return false;
+      });
+      if (recentPending) {
+        const waitSec = Math.max(1, Math.ceil((60_000 - (nowMs - (recentPending.createdAtMs || nowMs))) / 1000));
+        return res.status(429).json({
+          error: `Permintaan verifikasi Anda baru saja dicatat. Mohon tunggu ${waitSec} detik sebelum mengirim ulang agar antrean Admin tidak menumpuk.`,
+        });
+      }
+
       const deduped = existingReports.filter((r) => r.id !== reportId);
       await saveStoredReports([record, ...deduped]);
 
@@ -569,8 +571,8 @@ export function registerQrisRoutes(app: Express) {
   app.post('/api/admin/firebase/register-admin', requireSqlDb, requireAuth, requireRole('admin'), async (req: AuthRequest, res) => {
     try {
       const idToken = String(req.body?.idToken || '').trim();
-      if (!idToken) {
-        return res.status(400).json({ error: 'Token Google Firebase diperlukan.' });
+      if (!isLikelyFirebaseJwt(idToken)) {
+        return res.status(400).json({ error: 'Token Google Firebase tidak valid.' });
       }
       const decoded = await adminAuth.verifyIdToken(idToken);
       res.json({ ok: true, uid: decoded.uid, email: decoded.email || '' });

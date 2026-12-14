@@ -638,7 +638,12 @@ export function BabylonWorldCanvas({
       }
 
       // Boundary clamp + walkable pier zone + solid platform wall push-out
-      const distFromCenter = Math.hypot(myRig.root.position.x, myRig.root.position.z);
+      const shapeDistNow =
+        world.islandShape === 'square'
+          ? Math.max(Math.abs(myRig.root.position.x), Math.abs(myRig.root.position.z))
+          : world.islandShape === 'diamond'
+            ? Math.abs(myRig.root.position.x) + Math.abs(myRig.root.position.z)
+            : Math.hypot(myRig.root.position.x, myRig.root.position.z);
       const maxR = world.islandRadius - 1.2;
       let onPier = false;
       if (!activeVehicle) {
@@ -651,7 +656,7 @@ export function BabylonWorldCanvas({
             onPier = true;
             const clampedAlong = Math.min(pzZone.maxAlong, along);
             const clampedPerp =
-              distFromCenter > maxR - 0.6
+              shapeDistNow > maxR - 0.6
                 ? Math.max(-pzZone.halfWidth, Math.min(pzZone.halfWidth, perp))
                 : perp;
             myRig.root.position.x = pzZone.originX + clampedAlong * pzZone.dirX + clampedPerp * -pzZone.dirZ;
@@ -661,10 +666,15 @@ export function BabylonWorldCanvas({
         }
       }
       const effectiveMaxR = !activeVehicle && myRig.root.position.y > 0.35 ? world.islandRadius + 1.5 : maxR;
-      if (!onPier && distFromCenter > effectiveMaxR) {
-        const scale = effectiveMaxR / distFromCenter;
-        myRig.root.position.x *= scale;
-        myRig.root.position.z *= scale;
+      if (!onPier && shapeDistNow > effectiveMaxR) {
+        if (world.islandShape === 'square') {
+          myRig.root.position.x = Math.max(-effectiveMaxR, Math.min(effectiveMaxR, myRig.root.position.x));
+          myRig.root.position.z = Math.max(-effectiveMaxR, Math.min(effectiveMaxR, myRig.root.position.z));
+        } else {
+          const scale = effectiveMaxR / shapeDistNow;
+          myRig.root.position.x *= scale;
+          myRig.root.position.z *= scale;
+        }
       }
       resolveHorizontalObstacles();
 
@@ -740,13 +750,14 @@ export function BabylonWorldCanvas({
         animateAvatarRig(myRig, animState, dt);
       }
 
-      // Keep normal walking camera low at eye-level; tighten smoothly inside tall building / maze corridors
-      const [tbX, tbZ] = world.tallBuildingCenter;
+      // Keep normal walking camera low at eye-level; tighten smoothly inside enterable buildings / houses / maze
       const [mzX, mzZ] = world.mazeCenter;
-      const insideTallBuilding =
-        Math.abs(myRig.root.position.x - tbX) <= 6.1 &&
-        Math.abs(myRig.root.position.z - tbZ) <= 6.1 &&
-        myRig.root.position.y < 12.6;
+      const insideEnterableBuilding = world.enterableInteriors.some(
+        (z) =>
+          Math.abs(myRig.root.position.x - z.x) <= z.rx &&
+          Math.abs(myRig.root.position.z - z.z) <= z.rz &&
+          myRig.root.position.y < z.maxY,
+      );
       const insideMaze =
         Math.abs(myRig.root.position.x - mzX) <= 7.4 &&
         Math.abs(myRig.root.position.z - mzZ) <= 7.4;
@@ -754,8 +765,8 @@ export function BabylonWorldCanvas({
       camera.lowerRadiusLimit = activeVehicle ? 4.2 : 1.9;
       if (activeVehicle && camera.radius < 4.8) {
         camera.radius = 4.8;
-      } else if (!activeVehicle && (insideTallBuilding || insideMaze) && camera.radius > 2.65) {
-        camera.radius += (2.5 - camera.radius) * Math.min(1, 5.5 * dt);
+      } else if (!activeVehicle && (insideEnterableBuilding || insideMaze) && camera.radius > 2.45) {
+        camera.radius += (2.35 - camera.radius) * Math.min(1, 5.8 * dt);
       }
       const zoomOutFactor = Math.max(0, Math.min(1, (camera.radius - 5.5) / 10));
       camera.lowerBetaLimit = 1.24 - zoomOutFactor * 0.52;

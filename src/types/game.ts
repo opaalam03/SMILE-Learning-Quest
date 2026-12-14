@@ -155,6 +155,7 @@ export interface RoomPlayer {
   characterName: string;
   gradeLevel: number;
   level: number;
+  xp: number;
   avatarConfig: AvatarConfig | null;
   islandSlug: string;
   roomId: string;
@@ -164,6 +165,12 @@ export interface RoomPlayer {
   ry: number;
   animState: 'idle' | 'walk' | 'run' | 'jump';
   partyCode: string | null;
+}
+
+export interface RoomSuggestion {
+  islandSlug: string;
+  count: number;
+  maxPlayers: number;
 }
 
 export interface PartyState {

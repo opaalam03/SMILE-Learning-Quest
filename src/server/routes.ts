@@ -42,14 +42,25 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
     res.json({
       ok: true,
       dbConfigured: hasSqlConfig(),
+      supportsWs: Boolean(mpServer.isRealtime),
       multiplayer: mpServer.getActiveStats(),
+    });
+  });
+
+  app.get('/api/multiplayer/rooms', (_req, res) => {
+    const stats = mpServer.getActiveStats();
+    res.json({
+      supportsWs: Boolean(mpServer.isRealtime),
+      maxPlayers: stats.maxPlayers ?? 20,
+      totalOnline: stats.totalOnline,
+      islandCounts: stats.islandCounts,
     });
   });
 
   registerQrisRoutes(app);
 
   app.use('/api', async (req, res, next) => {
-    if (req.path === '/health') {
+    if (req.path === '/health' || req.path === '/multiplayer/rooms') {
       return next();
     }
     if (!hasSqlConfig()) {
@@ -957,6 +968,85 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
     }
   });
 
+  app.post('/api/me/stations', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.authUser!;
+      const allowedIslands = new Set([
+        'smile-central',
+        'literacy-island',
+        'numeracy-island',
+        'english-island',
+        'hots-island',
+        'life-skill-island',
+        'harmony-island',
+        'master-island',
+        'innovation-island',
+        'summit-island',
+        'bonus-sky-arena',
+        'bonus-galaxy-festival',
+      ]);
+      const allowedStations = new Set([
+        'habit',
+        'math',
+        'library',
+        'hospital',
+        'police',
+        'fire',
+        'uks',
+        'pmr',
+        'pramuka',
+        'market',
+        'english_village',
+        'lighthouse',
+        'tall_building',
+        'fishing',
+        'boat_race',
+        'kite',
+        'marble',
+        'trash_bin',
+        'maze_finish',
+      ]);
+
+      const islandSlug = String(req.body?.islandSlug || '').trim();
+      const stationKind = String(req.body?.stationKind || '').trim();
+      if (!allowedIslands.has(islandSlug) || !allowedStations.has(stationKind)) {
+        return res.status(400).json({ error: 'Data pulau atau stasiun tidak valid.' });
+      }
+
+      const key = `stations_progress:${authUser.id}`;
+      const existingRows = await db
+        .select()
+        .from(gameConfig)
+        .where(eq(gameConfig.key, key))
+        .limit(1);
+      const currentMap = ((existingRows[0]?.value as Record<string, unknown>) || {}) as Record<
+        string,
+        string[]
+      >;
+      const prevList = Array.isArray(currentMap[islandSlug]) ? currentMap[islandSlug] : [];
+      const nextList = Array.from(new Set([...prevList, stationKind])).filter((s) =>
+        allowedStations.has(s),
+      );
+      const nextMap: Record<string, string[]> = {
+        ...currentMap,
+        [islandSlug]: nextList,
+      };
+
+      await db
+        .insert(gameConfig)
+        .values({ key, value: nextMap, updatedAt: new Date() })
+        .onConflictDoUpdate({
+          target: gameConfig.key,
+          set: { value: nextMap, updatedAt: new Date() },
+        });
+
+      res.json({ completedStationsByIsland: nextMap });
+    } catch (err) {
+      console.error('Station progress save error:', err);
+      res.status(500).json({ error: 'Gagal menyimpan progres stasiun.' });
+    }
+  });
+
   app.patch('/api/me/avatar', requireAuth, async (req: AuthRequest, res) => {
     try {
       const authUser = req.authUser!;
@@ -1088,12 +1178,20 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         badgeCount: row.badges?.length ?? 0,
       }));
 
+      const stationRows = await db
+        .select()
+        .from(gameConfig)
+        .where(eq(gameConfig.key, `stations_progress:${authUser.id}`))
+        .limit(1);
+      const completedStationsByIsland = (stationRows[0]?.value || {}) as Record<string, string[]>;
+
       res.json({
         islands: allIslands,
         quests: allQuests,
         progress: myProgress,
         habitCompletions: myHabits,
         worshipLogs: myWorship,
+        completedStationsByIsland,
         rewards: catalog,
         leaderboard: safeLeaderboard,
         multiplayer: mpServer.getActiveStats(),
@@ -1177,7 +1275,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
 
       res.json({
         isCorrect: true,
@@ -1270,7 +1368,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
 
       res.json({
         isCorrect: true,
@@ -1418,7 +1516,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
 
       res.json({
         correctCount,
@@ -1530,7 +1628,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
           .where(eq(users.id, authUser.id))
           .returning();
 
-        mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+        mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
         return res.json({ alreadyCollected: false, xpAwarded: 25, coinsAwarded: 15, user: sanitizeUser(updated) });
       }
 
@@ -1599,7 +1697,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
 
       res.json({
         isCorrect: true,
@@ -1669,7 +1767,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
 
       res.json({
         isCorrect: true,
@@ -1743,7 +1841,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
 
       res.json({
         isCorrect: true,
@@ -1842,7 +1940,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
 
       res.json({
         vehicleType,
@@ -1902,7 +2000,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
 
       res.json({
         islandSlug,
@@ -1997,7 +2095,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
 
       res.json({
         gameType,
@@ -2233,7 +2331,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
 
       res.json({
         isCorrect,
@@ -2972,7 +3070,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, userId))
         .returning();
 
-      mpServer.syncPlayerProfile(userId, { level: nextLevel });
+      mpServer.syncPlayerProfile(userId, { level: nextLevel, xp: nextXp });
 
       await appendTopupLog({
         id: crypto.randomUUID(),
@@ -3081,7 +3179,10 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         }
 
         if (result.creditedUser) {
-          mpServer.syncPlayerProfile(result.creditedUser.id, { level: result.creditedUser.level });
+          mpServer.syncPlayerProfile(result.creditedUser.id, {
+            level: result.creditedUser.level,
+            xp: result.creditedUser.xp,
+          });
           await appendTopupLog({
             id: crypto.randomUUID(),
             userId: result.creditedUser.id,
@@ -3763,7 +3864,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      mpServer.syncPlayerProfile(authUser.id, { level: newLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: newLevel, xp: newXp });
 
       res.json({
         isCorrect: true,
@@ -4049,7 +4150,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         return res.status(400).json({ error: 'Koin tidak mencukupi untuk transaksi ini.' });
       }
 
-      mpServer.syncPlayerProfile(authUser.id, { level: nextLevel });
+      mpServer.syncPlayerProfile(authUser.id, { level: nextLevel, xp: nextXp });
 
       res.json({
         purchasedItemId: item.id,

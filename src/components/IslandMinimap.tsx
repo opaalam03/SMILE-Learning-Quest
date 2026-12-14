@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import { Compass, Minimize2 } from 'lucide-react';
 import type { IslandRadarSnapshot } from '../babylon/islandScenes';
+import type { RoomPlayer } from '../types/game';
 
 interface IslandMinimapProps {
   snapshot: IslandRadarSnapshot | null;
   completedKinds: string[];
   isEnglishIsland: boolean;
   hidden?: boolean;
+  remotePlayers?: RoomPlayer[];
+  myUserId?: number;
 }
 
 const TRACKABLE_BUILDING_KINDS = [
@@ -36,10 +39,14 @@ export function IslandMinimap({
   completedKinds,
   isEnglishIsland,
   hidden = false,
+  remotePlayers = [],
+  myUserId,
 }: IslandMinimapProps) {
   const [collapsed, setCollapsed] = useState(true);
 
   if (!snapshot || hidden) return null;
+
+  const otherPlayers = remotePlayers.filter((p) => p.userId !== myUserId);
 
   const completedSet = new Set(completedKinds);
   const trackableCount = snapshot.buildings.filter((b) =>
@@ -73,15 +80,20 @@ export function IslandMinimap({
     : null;
 
   // Map world coordinates (-R..+R) into SVG (0..120), flip Z so North (+Z) is top
-  const maxR = Math.max(66, snapshot.islandRadius + 5);
+  const shape = snapshot.islandShape || 'circle';
+  const maxR = Math.max(66, snapshot.islandRadius + (shape === 'circle' ? 6 : 12));
+  const svgScale = 53 / maxR;
   const toSvg = (wx: number, wz: number) => ({
-    x: 60 + (wx / maxR) * 53,
-    y: 60 - (wz / maxR) * 53,
+    x: 60 + wx * svgScale,
+    y: 60 - wz * svgScale,
   });
 
-  const innerRoadRadiusSvg = (13.0 / maxR) * 53;
-  const roadRadiusSvg = (64.0 / maxR) * 53;
-  const islandRadiusSvg = (snapshot.islandRadius / maxR) * 53;
+  const innerRoadRadiusSvg = 13.2 * svgScale;
+  const roadRadiusSvg = 64.0 * svgScale;
+  const sqRoadSvg = 62.0 * svgScale;
+  const dmRoadSvg = 66.0 * svgScale;
+  const islandRadiusSvg = snapshot.islandRadius * svgScale;
+  const diamondPts = (r: number) => `60,${60 - r} ${60 + r},60 60,${60 + r} ${60 - r},60`;
   const playerPt = toSvg(snapshot.player.x, snapshot.player.z);
   const playerDeg = (snapshot.player.ry * 180) / Math.PI;
   const tgPt = snapshot.tuanGuru ? toSvg(snapshot.tuanGuru.x, snapshot.tuanGuru.z) : null;
@@ -120,22 +132,109 @@ export function IslandMinimap({
         </button>
       </div>
 
-      <div className="relative mx-auto h-[112px] w-[112px] sm:h-[132px] sm:w-[132px] overflow-hidden rounded-full border border-sky-400/35 bg-sky-950/90">
+      <div
+        className={`relative mx-auto h-[112px] w-[112px] sm:h-[132px] sm:w-[132px] overflow-hidden ${
+          shape === 'circle' ? 'rounded-full' : 'rounded-xl'
+        } border border-sky-400/35 bg-sky-950/90`}
+      >
         <svg viewBox="0 0 120 120" className="h-full w-full">
           {/* Island Beach & Grass */}
-          <circle cx="60" cy="60" r={islandRadiusSvg} fill="#FEF3C7" fillOpacity="0.22" />
-          <circle cx="60" cy="60" r={islandRadiusSvg * 0.91} fill="#10B981" fillOpacity="0.28" />
+          {shape === 'square' ? (
+            <>
+              <rect
+                x={60 - islandRadiusSvg * 1.07}
+                y={60 - islandRadiusSvg * 1.07}
+                width={islandRadiusSvg * 2.14}
+                height={islandRadiusSvg * 2.14}
+                rx="2.5"
+                fill="#FEF3C7"
+                fillOpacity="0.22"
+              />
+              <rect
+                x={60 - islandRadiusSvg * 0.96}
+                y={60 - islandRadiusSvg * 0.96}
+                width={islandRadiusSvg * 1.92}
+                height={islandRadiusSvg * 1.92}
+                rx="1.8"
+                fill="#10B981"
+                fillOpacity="0.28"
+              />
+              <rect
+                x={60 - sqRoadSvg}
+                y={60 - sqRoadSvg}
+                width={sqRoadSvg * 2}
+                height={sqRoadSvg * 2}
+                fill="none"
+                stroke="#94A3B8"
+                strokeWidth="2.6"
+                strokeOpacity="0.6"
+              />
+              <line
+                x1={60 - sqRoadSvg}
+                y1="60"
+                x2={60 + sqRoadSvg}
+                y2="60"
+                stroke="#94A3B8"
+                strokeWidth="2.3"
+                strokeOpacity="0.6"
+              />
+              <line
+                x1="60"
+                y1={60 - sqRoadSvg}
+                x2="60"
+                y2={60 + sqRoadSvg}
+                stroke="#94A3B8"
+                strokeWidth="2.3"
+                strokeOpacity="0.6"
+              />
+            </>
+          ) : shape === 'diamond' ? (
+            <>
+              <polygon points={diamondPts(islandRadiusSvg * 1.06)} fill="#FEF3C7" fillOpacity="0.22" />
+              <polygon points={diamondPts(islandRadiusSvg * 0.96)} fill="#10B981" fillOpacity="0.28" />
+              <polygon
+                points={diamondPts(dmRoadSvg)}
+                fill="none"
+                stroke="#94A3B8"
+                strokeWidth="2.6"
+                strokeOpacity="0.6"
+              />
+              <line
+                x1={60 - dmRoadSvg}
+                y1="60"
+                x2={60 + dmRoadSvg}
+                y2="60"
+                stroke="#94A3B8"
+                strokeWidth="2.3"
+                strokeOpacity="0.6"
+              />
+              <line
+                x1="60"
+                y1={60 - dmRoadSvg}
+                x2="60"
+                y2={60 + dmRoadSvg}
+                stroke="#94A3B8"
+                strokeWidth="2.3"
+                strokeOpacity="0.6"
+              />
+            </>
+          ) : (
+            <>
+              <circle cx="60" cy="60" r={islandRadiusSvg * 1.04} fill="#FEF3C7" fillOpacity="0.22" />
+              <circle cx="60" cy="60" r={islandRadiusSvg * 0.95} fill="#10B981" fillOpacity="0.28" />
+              <circle
+                cx="60"
+                cy="60"
+                r={roadRadiusSvg}
+                fill="none"
+                stroke="#94A3B8"
+                strokeWidth="2.8"
+                strokeOpacity="0.58"
+              />
+            </>
+          )}
 
-          {/* Outer & Inner Ring Roads + Central 4-Tier Fountain */}
-          <circle
-            cx="60"
-            cy="60"
-            r={roadRadiusSvg}
-            fill="none"
-            stroke="#94A3B8"
-            strokeWidth="2.8"
-            strokeOpacity="0.58"
-          />
+          {/* Central Roundabout & Fountain */}
           <circle
             cx="60"
             cy="60"
@@ -254,6 +353,24 @@ export function IslandMinimap({
                 </g>
               );
             }
+            if (b.kind === 'study_house') {
+              return (
+                <g key={b.id}>
+                  <rect
+                    x={pt.x - 2.2}
+                    y={pt.y - 2.2}
+                    width="4.4"
+                    height="4.4"
+                    rx="1.0"
+                    fill="#F59E0B"
+                    stroke="#FEF3C7"
+                    strokeWidth="0.8"
+                  >
+                    <title>{b.label}</title>
+                  </rect>
+                </g>
+              );
+            }
             const isDone =
               completedSet.has(b.kind) ||
               (b.kind === 'maze_start' && completedSet.has('maze_finish'));
@@ -318,6 +435,26 @@ export function IslandMinimap({
             </g>
           )}
 
+          {/* Other Players in Same Level */}
+          {otherPlayers.map((rp) => {
+            const pt = toSvg(rp.x, rp.z);
+            return (
+              <g key={`rp_${rp.userId}`}>
+                <circle cx={pt.x} cy={pt.y} r="4.3" fill="#22D3EE" fillOpacity="0.3" />
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r="2.6"
+                  fill="#06B6D4"
+                  stroke="#ECFEFF"
+                  strokeWidth="0.85"
+                >
+                  <title>{`${rp.characterName} · ${rp.xp ?? 0} XP`}</title>
+                </circle>
+              </g>
+            );
+          })}
+
           {/* Player Heading Chevron */}
           <g transform={`translate(${playerPt.x}, ${playerPt.y}) rotate(${playerDeg})`}>
             <polygon
@@ -349,6 +486,15 @@ export function IslandMinimap({
             {doneCount}/{trackableCount} ✓
           </span>
         </div>
+        {otherPlayers.length > 0 && (
+          <div className="flex items-center justify-between font-bold tabular-nums text-cyan-300">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full border border-cyan-100 bg-cyan-400" />
+              {isEnglishIsland ? 'Online Peers' : 'Teman di Level Ini'}
+            </span>
+            <span>{otherPlayers.length}</span>
+          </div>
+        )}
         <div className="flex items-center justify-between text-[9px] text-slate-400">
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-xs bg-sky-400" />

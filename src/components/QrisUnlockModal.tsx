@@ -417,6 +417,15 @@ export function QrisUnlockModal({
               return;
             }
             const data = snap.data();
+            const updRaw = data.updatedAt;
+            const updMs = updRaw instanceof Timestamp ? updRaw.toMillis() : Number(updRaw || 0);
+            if (
+              isTappiLegacyRevokedAccount(auth.currentUser?.uid || user.uid, auth.currentUser?.email || user.email) &&
+              isRevokedLegacyTappiTimestamp(updMs)
+            ) {
+              setWaDispatchReport(null);
+              return;
+            }
             const code = String(data.assignedCode || '').trim().toUpperCase();
             const status = String(data.status || 'ready_to_send');
             if (status !== 'ready_to_send' || !isValidSlqCodeFormat(code)) {
@@ -456,7 +465,36 @@ export function QrisUnlockModal({
       activeWa = false;
       unsubWa();
     };
-  }, [settings.nominalAmount, user.premiumUnlocked, waNumber]);
+  }, [settings.nominalAmount, user.email, user.premiumUnlocked, user.uid, waNumber]);
+
+  useEffect(() => {
+    const cleanWa = waNumber.trim();
+    if (user.premiumUnlocked || cleanWa.replace(/\D/g, '').length < 8) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await apiFetch<{
+          myReports?: Array<{
+            id: string;
+            uniqueNominal: number;
+            status: string;
+            assignedCode: string;
+            createdAtMs: number;
+          }>;
+        }>(`/api/qris/public?wa=${encodeURIComponent(cleanWa)}`);
+        if (active && Array.isArray(res.myReports) && res.myReports.length > 0) {
+          setBackendReports(res.myReports);
+          setReportSubmitted(true);
+        }
+      } catch {
+        // Optional backend poll
+      }
+    }, 400);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [user.premiumUnlocked, waNumber]);
 
   useEffect(() => {
     let active = true;
@@ -634,7 +672,41 @@ export function QrisUnlockModal({
 
     const baseNom = Math.max(1000, Math.round(settings.nominalAmount || 30000));
     const uniqNom = Math.max(1000, Math.round(computeUniqueNominal(baseNom, cleanWa)));
-    const clientReportId = `dana_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`;
+    const nowMs = Date.now();
+
+    // Prevent accidental/spam multiple pending submissions within cooldown window
+    const recentSamePending = myReports.find(
+      (r) =>
+        r.status === 'pending' &&
+        r.uniqueNominal === uniqNom &&
+        nowMs - r.createdAtMs < 300_000,
+    );
+    if (recentSamePending) {
+      if (!silentIfSubmitted) {
+        setStatusMsg(
+          `Permintaan verifikasi untuk nominal ${formatRupiah(uniqNom)} sudah ada di antrean Admin Opa. Silakan tunggu Admin mengecek mutasi DANA dan klik Verifikasi — kode akan masuk otomatis.`,
+        );
+      }
+      setReportSubmitted(true);
+      return true;
+    }
+
+    try {
+      const lastSentRaw = Number(localStorage.getItem(`smile_topup_cooldown_${storageSuffix}`) || '0');
+      if (lastSentRaw > 0 && nowMs - lastSentRaw < 60_000) {
+        const waitSec = Math.max(1, Math.ceil((60_000 - (nowMs - lastSentRaw)) / 1000));
+        if (!silentIfSubmitted) {
+          setErrorMsg(
+            `Laporan baru saja dikirim. Tunggu ${waitSec} detik sebelum mengirim ulang agar tidak memenuhi antrean Admin.`,
+          );
+        }
+        return false;
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    const clientReportId = `dana_${Math.random().toString(36).slice(2, 10)}_${nowMs}`;
 
     let savedToFirestore = false;
     let fsErrorMessage = '';
@@ -692,6 +764,11 @@ export function QrisUnlockModal({
     }
 
     if (savedToFirestore || savedToBackend) {
+      try {
+        localStorage.setItem(`smile_topup_cooldown_${storageSuffix}`, String(Date.now()));
+      } catch {
+        // ignore storage errors
+      }
       setReportSubmitted(true);
       setStatusMsg(
         `${backendMessage || 'Permintaan verifikasi SUDAH MASUK ke Admin Opa secara Real-Time!'} Setelah Admin Opa mengklik Verifikasi, kode akses otomatis masuk ke akun Anda untuk langsung dihubungkan.`,

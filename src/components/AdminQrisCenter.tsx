@@ -101,13 +101,16 @@ const REPORT_STATUS_RANK: Record<TopupReportRecord['status'], number> = {
 function mergeCodesLists(existing: TopupCodeRecord[], incoming: TopupCodeRecord[]): TopupCodeRecord[] {
   const byCode = new Map<string, TopupCodeRecord>();
   for (const item of existing) {
-    if (item?.code) byCode.set(item.code, item);
+    const normCode = String(item?.code || '').trim().toUpperCase();
+    if (normCode) byCode.set(normCode, { ...item, code: normCode });
   }
-  for (const item of incoming) {
-    if (!item?.code) continue;
-    const prev = byCode.get(item.code);
+  for (const rawItem of incoming) {
+    const normCode = String(rawItem?.code || '').trim().toUpperCase();
+    if (!normCode) continue;
+    const item = { ...rawItem, code: normCode };
+    const prev = byCode.get(normCode);
     if (!prev) {
-      byCode.set(item.code, item);
+      byCode.set(normCode, item);
       continue;
     }
     const prevRank = CODE_STATUS_RANK[prev.status] || 0;
@@ -117,7 +120,7 @@ function mergeCodesLists(existing: TopupCodeRecord[], incoming: TopupCodeRecord[
       (nextRank === prevRank && (item.updatedAtMs || 0) >= (prev.updatedAtMs || 0));
     const winner = useIncoming ? item : prev;
     const loser = useIncoming ? prev : item;
-    byCode.set(item.code, {
+    byCode.set(normCode, {
       ...winner,
       assignedToName: winner.assignedToName || loser.assignedToName || '',
       assignedToWa: winner.assignedToWa || loser.assignedToWa || '',
@@ -218,6 +221,7 @@ export function AdminQrisCenter() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const deletedReportIdsRef = useRef<Set<string>>(new Set());
   const autoCleanedLegacyRef = useRef<Set<string>>(new Set());
+  const syncedActiveWaRef = useRef<Set<string>>(new Set());
   const codesRef = useRef<TopupCodeRecord[]>([]);
   codesRef.current = codes;
 
@@ -417,6 +421,9 @@ export function AdminQrisCenter() {
               if (ac.assignedToWa && ac.assignedToWa !== '-') {
                 void computeWaDispatchKey(ac.assignedToWa).then((waKey) => {
                   if (!waKey) return;
+                  const syncKey = `${waKey}:${ac.code}`;
+                  if (syncedActiveWaRef.current.has(syncKey)) return;
+                  syncedActiveWaRef.current.add(syncKey);
                   void updateDoc(doc(db, 'wa_dispatches', waKey), {
                     assignedCode: ac.code,
                     status: 'active',
@@ -494,10 +501,10 @@ export function AdminQrisCenter() {
           }
           return true;
         });
+        setReports((prev) =>
+          mergeReportsLists(prev, list, codesRef.current, deletedReportIdsRef.current),
+        );
         if (list.length > 0) {
-          setReports((prev) =>
-            mergeReportsLists(prev, list, codesRef.current, deletedReportIdsRef.current),
-          );
           void apiFetch('/api/admin/qris/sync-mirror', {
             method: 'POST',
             body: JSON.stringify({ reports: list }),
@@ -1379,7 +1386,7 @@ export function AdminQrisCenter() {
             reportId: cleanReportId,
           }),
         });
-        if (Array.isArray(res.codes)) setCodes(res.codes);
+        if (Array.isArray(res.codes)) setCodes(mergeCodesLists([], res.codes));
         if (Array.isArray(res.reports)) {
           setReports(
             mergeReportsLists([], res.reports, res.codes || codesRef.current, deletedReportIdsRef.current),
