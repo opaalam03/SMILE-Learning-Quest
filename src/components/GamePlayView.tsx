@@ -214,6 +214,14 @@ export function GamePlayView({
   const wsRef = useRef<WebSocket | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [wsMyUserId, setWsMyUserId] = useState<number | null>(null);
+  const lastLocalPoseRef = useRef<{
+    x: number;
+    y: number;
+    z: number;
+    ry: number;
+    animState: 'idle' | 'walk' | 'run' | 'jump';
+  }>({ x: 0, y: 0.5, z: 10, ry: 0, animState: 'idle' });
+  const httpSyncTriggerRef = useRef<(() => void) | null>(null);
   const [roomId, setRoomId] = useState('smile-central-1');
   const [maxPlayers, setMaxPlayers] = useState(20);
   const maxPlayersRef = useRef(20);
@@ -771,10 +779,16 @@ export function GamePlayView({
       }
       setRewards(data.rewards);
       setLeaderboard(data.leaderboard);
-    } catch {
-      // handled silently
+    } catch (err: unknown) {
+      if (userRef.current.id > 0) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Gagal memuat data dunia game. Periksa koneksi Anda.',
+        );
+      }
     }
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     loadWorldData();
@@ -812,13 +826,106 @@ export function GamePlayView({
     }
   }, [activePanel, refreshRoomCounts]);
 
-  // WebSocket Multiplayer Connection with Reconnection
+  // WebSocket Multiplayer Connection with Reconnection & Automatic HTTP Bridge Fallback
   useEffect(() => {
     let closedByUnmount = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let httpFallbackTimer: ReturnType<typeof setInterval> | null = null;
+    let httpFallbackUsed = false;
+    let httpSyncInFlight = false;
     let everConnected = false;
     let failedAttempts = 0;
     let authFailureCount = 0;
+
+    const stopHttpFallback = () => {
+      if (httpFallbackTimer) {
+        clearInterval(httpFallbackTimer);
+        httpFallbackTimer = null;
+      }
+      httpSyncTriggerRef.current = null;
+    };
+
+    const runHttpHeartbeat = async () => {
+      if (closedByUnmount || httpSyncInFlight) return;
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        stopHttpFallback();
+        return;
+      }
+      httpSyncInFlight = true;
+      try {
+        const res = await apiFetch<
+          | {
+              full: true;
+              requestedIsland: string;
+              maxPlayers: number;
+              suggestions: RoomSuggestion[];
+              islandCounts: Record<string, number>;
+            }
+          | {
+              full: false;
+              roomId: string;
+              islandSlug: string;
+              myUserId: number;
+              maxPlayers: number;
+              players: RoomPlayer[];
+              islandCounts: Record<string, number>;
+            }
+        >('/api/multiplayer/heartbeat', {
+          method: 'POST',
+          body: JSON.stringify({
+            islandSlug: islandSlugRef.current,
+            ...lastLocalPoseRef.current,
+          }),
+        });
+        if (closedByUnmount) return;
+        httpFallbackUsed = true;
+        if (res.islandCounts) setIslandCounts(res.islandCounts);
+        if (res.maxPlayers) setMaxPlayers(res.maxPlayers);
+        if (res.full) {
+          if (prevIslandRef.current && prevIslandRef.current !== islandSlugRef.current) {
+            setIslandSlug(prevIslandRef.current);
+          }
+          setRoomFullModal({
+            requestedSlug: res.requestedIsland,
+            redirectSlug: null,
+            maxPlayers: res.maxPlayers,
+            suggestions: res.suggestions || [],
+          });
+          return;
+        }
+        setWsConnected(true);
+        setRoomId(res.roomId);
+        if (res.myUserId > 0) setWsMyUserId(res.myUserId);
+        setRemotePlayers((prev) => {
+          const prevIds = new Set(prev.map((item) => item.userId));
+          const joined = res.players.find(
+            (p) => p.userId !== res.myUserId && !prevIds.has(p.userId),
+          );
+          if (joined && prev.length > 0) {
+            setRecentJoinBanner({ name: joined.characterName, count: res.players.length });
+            if (recentJoinTimerRef.current) clearTimeout(recentJoinTimerRef.current);
+            recentJoinTimerRef.current = setTimeout(() => setRecentJoinBanner(null), 5500);
+            showToast(`${joined.characterName} bergabung di level ini! (${res.players.length}/${res.maxPlayers})`);
+          }
+          return res.players;
+        });
+      } catch {
+        // Keep silent on transient HTTP poll error
+      } finally {
+        httpSyncInFlight = false;
+      }
+    };
+
+    const startHttpFallback = () => {
+      if (closedByUnmount || httpFallbackTimer) return;
+      httpSyncTriggerRef.current = () => {
+        void runHttpHeartbeat();
+      };
+      void runHttpHeartbeat();
+      httpFallbackTimer = setInterval(() => {
+        void runHttpHeartbeat();
+      }, 750);
+    };
 
     const connect = async (forceTokenRefresh = false) => {
       try {
@@ -834,8 +941,8 @@ export function GamePlayView({
           if (healthJson.multiplayer?.maxPlayers) {
             setMaxPlayers(healthJson.multiplayer.maxPlayers);
           }
-          if (healthJson.supportsWs === false || closedByUnmount) {
-            setWsConnected(false);
+          if (healthJson.supportsWs === false && !closedByUnmount) {
+            startHttpFallback();
             return;
           }
         }
@@ -854,6 +961,7 @@ export function GamePlayView({
         everConnected = true;
         failedAttempts = 0;
         authFailureCount = 0;
+        stopHttpFallback();
         setWsConnected(true);
         // If player switched island while socket was still connecting, sync room immediately
         if (islandSlugRef.current !== handshakeIsland) {
@@ -994,10 +1102,12 @@ export function GamePlayView({
             return;
           }
           failedAttempts += 1;
-          if (!everConnected && failedAttempts >= 3) {
+          if (!everConnected && failedAttempts >= 2) {
+            // Fall back seamlessly to HTTP bridge if WebSocket upgrade is blocked on this host
+            startHttpFallback();
             return;
           }
-          reconnectTimer = setTimeout(() => void connect(false), everConnected ? 2500 : 4000);
+          reconnectTimer = setTimeout(() => void connect(false), everConnected ? 2500 : 3000);
         }
       };
     };
@@ -1006,11 +1116,15 @@ export function GamePlayView({
 
     return () => {
       closedByUnmount = true;
+      stopHttpFallback();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (recentJoinTimerRef.current) clearTimeout(recentJoinTimerRef.current);
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
+      }
+      if (httpFallbackUsed) {
+        void apiFetch('/api/multiplayer/leave', { method: 'POST' }).catch(() => {});
       }
     };
   }, [showToast]); // keep single socket across island switches via room:switch
@@ -1161,6 +1275,8 @@ export function GamePlayView({
       }
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: 'room:switch', islandSlug: nextSlug }));
+      } else {
+        httpSyncTriggerRef.current?.();
       }
       apiFetch<{ user: UserProfile }>('/api/me/checkpoint', {
         method: 'POST',
@@ -1199,6 +1315,7 @@ export function GamePlayView({
 
   const handleMoveEmit = useCallback(
     (x: number, y: number, z: number, ry: number, animState: 'idle' | 'walk' | 'run' | 'jump') => {
+      lastLocalPoseRef.current = { x, y, z, ry, animState };
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(
           JSON.stringify({ type: 'player:move', x, y, z, ry, animState }),

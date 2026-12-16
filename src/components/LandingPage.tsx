@@ -78,21 +78,28 @@ export function LandingPage({ onStartLogin }: LandingPageProps) {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       {/* Top Bar Contract: 3 zones separated by gap-8 */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-3">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:gap-5 sm:px-6 lg:gap-6">
           <a
             href="#top"
-            className="flex items-center gap-2.5 text-lg font-extrabold tracking-tight text-blue-700 whitespace-nowrap shrink-0 font-display"
+            className="flex min-w-0 items-center gap-2 text-base font-extrabold tracking-tight text-blue-700 sm:gap-2.5 sm:text-lg font-display"
           >
             <img
               src={SMILE_LOGO_SRC}
               alt="Logo SMILE Smart Media Interaktif Layar Edukasi"
               referrerPolicy="no-referrer"
-              className="h-10 w-auto object-contain"
+              className="h-8 w-auto shrink-0 object-contain sm:h-10"
             />
-            <span>SMILE LEARNING QUEST</span>
+            <span className="flex min-w-0 flex-col leading-tight">
+              <span className="truncate text-[11px] font-bold tracking-normal text-slate-600 sm:text-xs">
+                Smart Media Interaktif Layar Edukasi
+              </span>
+              <span className="truncate text-sm font-extrabold tracking-tight text-blue-700 sm:text-base">
+                LEARNING QUEST
+              </span>
+            </span>
           </a>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
+          <nav className="hidden lg:flex items-center gap-5 xl:gap-7 text-sm font-medium text-slate-600">
             <a href="#kepulauan" className="hover:text-blue-700 transition-colors whitespace-nowrap shrink-0">
               Peta 10 Level
             </a>
@@ -111,10 +118,10 @@ export function LandingPage({ onStartLogin }: LandingPageProps) {
             <button
               type="button"
               onClick={onStartLogin}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 sm:gap-1.5 rounded-lg bg-blue-700 px-2.5 sm:px-3 py-1.5 font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <span>Masuk Bermain</span>
-              <ArrowRight className="h-4 w-4" />
+              <span className="text-[10px] sm:text-[11px] leading-tight">Masuk Bermain</span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </button>
           </div>
         </div>

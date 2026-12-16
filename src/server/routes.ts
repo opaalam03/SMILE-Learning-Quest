@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Express } from 'express';
-import { and, desc, eq, gte, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, or, sql } from 'drizzle-orm';
 import { FAITH_PLACES, SEVEN_HABITS } from '../data/habitsAndFaith.ts';
 import { db, hasSqlConfig } from '../db/index.ts';
 import {
@@ -29,6 +29,13 @@ import {
   type AuthRequest,
 } from './auth.ts';
 import { shuffleOptionsDeterministic } from '../lib/shuffle.ts';
+import {
+  ALL_ISLAND_SLUGS,
+  MAX_PLAYERS_PER_ROOM,
+  deleteMpPlayer,
+  fetchAllLiveMpPlayers,
+  processHttpMultiplayerHeartbeat,
+} from './mpBridge.ts';
 import type { SmileQuestMultiplayerServer } from './multiplayer.ts';
 import { registerQrisRoutes } from './qrisRoutes.ts';
 import { ensureSeedData } from './seed.ts';
@@ -47,14 +54,50 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
     });
   });
 
-  app.get('/api/multiplayer/rooms', (_req, res) => {
+  app.get('/api/multiplayer/rooms', async (_req, res) => {
     const stats = mpServer.getActiveStats();
+    let islandCounts = { ...stats.islandCounts };
+    let totalOnline = stats.totalOnline;
+    if (hasSqlConfig()) {
+      const liveRows = await fetchAllLiveMpPlayers();
+      if (liveRows.length > 0 || !mpServer.isRealtime) {
+        const merged: Record<string, number> = {};
+        for (const slug of ALL_ISLAND_SLUGS) merged[slug] = 0;
+        for (const row of liveRows) {
+          merged[row.islandSlug] = (merged[row.islandSlug] || 0) + 1;
+        }
+        // Keep whichever count is higher per island during transition
+        for (const slug of ALL_ISLAND_SLUGS) {
+          islandCounts[slug] = Math.max(islandCounts[slug] || 0, merged[slug] || 0);
+        }
+        totalOnline = Math.max(totalOnline, liveRows.length);
+      }
+    }
     res.json({
       supportsWs: Boolean(mpServer.isRealtime),
-      maxPlayers: stats.maxPlayers ?? 20,
-      totalOnline: stats.totalOnline,
-      islandCounts: stats.islandCounts,
+      maxPlayers: stats.maxPlayers ?? MAX_PLAYERS_PER_ROOM,
+      totalOnline,
+      islandCounts,
     });
+  });
+
+  app.post('/api/multiplayer/heartbeat', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const result = await processHttpMultiplayerHeartbeat(req.authUser!, req.body || {});
+      res.json(result);
+    } catch (err) {
+      console.error('POST /api/multiplayer/heartbeat error:', err);
+      res.status(500).json({ error: 'Gagal menyinkronkan posisi multiplayer.' });
+    }
+  });
+
+  app.post('/api/multiplayer/leave', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await deleteMpPlayer(req.authUser!.id);
+      res.json({ ok: true });
+    } catch {
+      res.json({ ok: true });
+    }
   });
 
   registerQrisRoutes(app);
@@ -412,10 +455,11 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         });
       }
 
+      const classroomUid = `classroom:${school.code}:${username}`;
       const existing = await db
         .select()
         .from(users)
-        .where(eq(users.username, username))
+        .where(or(eq(users.username, username), eq(users.uid, classroomUid)))
         .limit(1);
 
       if (existing[0]) {
@@ -447,6 +491,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         return res.json({
           token,
           user: safe,
+          isNewUser: false,
           loginHeartRestored: nextHearts > existing[0].hearts,
         });
       }
@@ -459,6 +504,12 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
 
       if (role !== 'student') {
         return res.status(400).json({ error: 'Peran pendaftaran tidak valid.' });
+      }
+
+      if (displayName.length < 2) {
+        return res.status(400).json({
+          error: 'Nama panggilan / tampilan minimal 2 karakter.',
+        });
       }
 
       if (!securityQuestion || securityAnswer.length < 2) {
@@ -545,7 +596,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         });
 
       const token = signSessionToken({ id: safe.id, uid: safe.uid, role: safe.role });
-      res.status(201).json({ token, user: safe });
+      res.status(201).json({ token, user: safe, isNewUser: true });
     } catch (err) {
       console.error('Classroom login error:', err);
       res.status(500).json({ error: 'Terjadi kesalahan saat proses autentikasi.' });
@@ -558,7 +609,9 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const schoolCode = String(req.body?.schoolCode || '').trim().toUpperCase();
       const classIdRaw = Number(req.body?.classId);
       const gradeLevelRaw = Number(req.body?.gradeLevel);
-      const displayName = String(req.body?.displayName || authUser.displayName).trim().slice(0, 40);
+      const customDisplayName =
+        typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 40) : '';
+      const displayName = customDisplayName.length >= 2 ? customDisplayName : authUser.displayName;
       const religionRaw = String(req.body?.religion || authUser.religion || 'Islam');
 
       const schoolRows = schoolCode
@@ -602,6 +655,13 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const validReligion = FAITH_PLACES.some((f) => f.religion === religionRaw)
         ? religionRaw
         : 'Islam';
+      const nextHearts = Math.min(authUser.maxHearts, authUser.hearts + 1);
+      const createdAtMs = authUser.createdAt ? new Date(authUser.createdAt).getTime() : 0;
+      const isNewUser =
+        createdAtMs > 0 &&
+        Date.now() - createdAtMs < 30_000 &&
+        authUser.xp === 0 &&
+        authUser.level === 1;
 
       const updated = await db
         .update(users)
@@ -612,12 +672,13 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
           schoolId: school?.id ?? authUser.schoolId,
           classId: nextRole === 'student' ? nextClassId : null,
           gradeLevel: nextGrade,
+          hearts: nextHearts,
           lastActiveAt: new Date(),
         })
         .where(eq(users.id, authUser.id))
         .returning();
 
-      res.json({ user: sanitizeUser(updated[0]) });
+      res.json({ user: sanitizeUser(updated[0]), isNewUser });
     } catch (err) {
       console.error('Google sync error:', err);
       res.status(500).json({ error: 'Gagal menyinkronkan profil akun Google.' });

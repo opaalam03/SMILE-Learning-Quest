@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getRedirectResult, signInWithPopup, signInWithRedirect, type User as FirebaseUser } from 'firebase/auth';
 import { doc, getDoc, Timestamp } from 'firebase/firestore';
-import { ArrowLeft, CheckCircle2, Copy, ExternalLink, HelpCircle, KeyRound, Shield, UserCheck } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Copy, ExternalLink, Eye, EyeOff, HelpCircle, KeyRound, Shield, UserCheck } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../lib/api';
 import { auth, db, FIREBASE_PROJECT_ID, googleAuthProvider } from '../lib/firebase';
 import { isRevokedLegacyTappiTimestamp, isTappiLegacyRevokedAccount } from '../lib/qris';
@@ -127,7 +127,12 @@ function formatFirebaseError(err: unknown): string {
 
 interface AuthScreenProps {
   onBack: () => void;
-  onAuthenticated: (user: UserProfile, school: SchoolInfo | null, classRoom: ClassInfo | null) => void;
+  onAuthenticated: (
+    user: UserProfile,
+    school: SchoolInfo | null,
+    classRoom: ClassInfo | null,
+    isNewAccount?: boolean,
+  ) => void;
 }
 
 const LOGO_SRC = '/assets/SMILE_logo_transparent.png';
@@ -147,12 +152,14 @@ const SECURITY_QUESTIONS = [
 
 export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
   const [role, setRole] = useState<'student' | 'admin'>('student');
-  const [mode, setMode] = useState<'register' | 'login' | 'forgot'>('register');
+  const [mode, setMode] = useState<'register' | 'login' | 'forgot'>('login');
   const [gradeLevel, setGradeLevel] = useState<7 | 8 | 9>(7);
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [securityQuestion, setSecurityQuestion] = useState<string>(SECURITY_QUESTIONS[0]);
   const [securityAnswer, setSecurityAnswer] = useState('');
 
@@ -180,6 +187,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
     allowGoogleAdmin?: boolean;
   } | null>(null);
   const [alreadyRegisteredHint, setAlreadyRegisteredHint] = useState(false);
+  const [notRegisteredHint, setNotRegisteredHint] = useState(false);
   const [showFirebaseHelp, setShowFirebaseHelp] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -187,13 +195,13 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
 
   const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
 
-  const finishLogin = async () => {
+  const finishLogin = async (isNewAccount = false) => {
     const me = await apiFetch<{
       user: UserProfile;
       school: SchoolInfo | null;
       classRoom: ClassInfo | null;
     }>('/api/me');
-    onAuthenticated(me.user, me.school, me.classRoom);
+    onAuthenticated(me.user, me.school, me.classRoom, isNewAccount);
   };
 
   const completeGoogleAuthWithFallback = async (
@@ -201,32 +209,71 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
     targetRole: 'student' | 'admin',
     customName?: string,
   ) => {
-    const idToken = await fbUser.getIdToken();
-    setAuthToken(idToken, 'firebase');
-    try {
-      await apiFetch('/api/auth/google-sync', {
+    const cleanCustomName = customName?.trim();
+    const syncPayload = {
+      gradeLevel: targetRole === 'student' && mode === 'register' ? gradeLevel : undefined,
+      role: targetRole,
+      ...(cleanCustomName && cleanCustomName.length >= 2 ? { displayName: cleanCustomName } : {}),
+    };
+
+    const runSync = async (forceRefresh: boolean) => {
+      const idToken = await fbUser.getIdToken(forceRefresh);
+      setAuthToken(idToken, 'firebase');
+      return apiFetch<{ user: UserProfile; isNewUser?: boolean }>('/api/auth/google-sync', {
         method: 'POST',
-        body: JSON.stringify({
-          gradeLevel: targetRole === 'student' && mode === 'register' ? gradeLevel : undefined,
-          role: targetRole,
-          displayName: customName?.trim() || fbUser.displayName || 'Petualang',
-        }),
+        body: JSON.stringify(syncPayload),
       });
-      await finishLogin();
+    };
+
+    try {
+      const syncRes = await runSync(false);
+      await finishLogin(Boolean(syncRes.isNewUser));
     } catch (syncErr) {
       const msg = syncErr instanceof Error ? syncErr.message : '';
-      // If backend strictly rejected non-admin role, propagate that error
-      if (msg.includes('bukan akun Administrator')) {
+      // Retry once with force-refreshed Firebase ID token if session was rejected
+      if (msg.includes('Sesi tidak valid') || msg.includes('401') || msg.includes('Autentikasi')) {
+        try {
+          const retryRes = await runSync(true);
+          await finishLogin(Boolean(retryRes.isNewUser));
+          return;
+        } catch (retryErr) {
+          const retryMsg = retryErr instanceof Error ? retryErr.message : '';
+          if (
+            retryMsg.includes('bukan akun Administrator') ||
+            retryMsg.includes('belum terdaftar sebagai Administrator') ||
+            retryMsg.includes('Sesi tidak valid')
+          ) {
+            throw retryErr;
+          }
+        }
+      }
+
+      // Propagate strict permission / role rejections instead of falling back
+      if (
+        msg.includes('bukan akun Administrator') ||
+        msg.includes('belum terdaftar sebagai Administrator')
+      ) {
         throw syncErr;
       }
-      // Fallback directly to Firebase Auth + Firestore session if backend API/DB isn't available on host
+
+      // Only fall back to direct Firebase Auth + Firestore if backend API/DB is unavailable
+      const isServerUnavailable =
+        msg.includes('Database server belum terhubung') ||
+        msg.includes('Database sedang disiapkan') ||
+        msg.includes('Failed to fetch') ||
+        msg.includes('(503)') ||
+        msg.includes('(502)');
+      if (!isServerUnavailable) {
+        throw syncErr;
+      }
+
       const fallbackUser = await buildFirebaseFallbackUser(
         fbUser,
         targetRole,
         gradeLevel,
         customName,
       );
-      onAuthenticated(fallbackUser, null, null);
+      onAuthenticated(fallbackUser, null, null, mode === 'register');
     }
   };
 
@@ -258,6 +305,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
   const handleGoogleSignIn = async (targetRole: 'student' | 'admin' = role) => {
     setError(null);
     setAlreadyRegisteredHint(false);
+    setNotRegisteredHint(false);
     setLoading(true);
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
@@ -268,6 +316,13 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
         setShowFirebaseHelp(true);
       }
       if (code === 'auth/popup-blocked') {
+        const inIframe = typeof window !== 'undefined' && window.self !== window.top;
+        if (inIframe) {
+          setError(
+            'Pop-up login Google diblokir oleh browser. Izinkan pop-up di ikon bilah alamat browser, atau gunakan Username & Kata Sandi di bawah ini.',
+          );
+          return;
+        }
         try {
           sessionStorage.setItem('smile_pending_google_role', targetRole);
           await signInWithRedirect(auth, googleAuthProvider);
@@ -288,13 +343,31 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
     setError(null);
     setForgotSuccess(null);
     setAlreadyRegisteredHint(false);
+    setNotRegisteredHint(false);
 
     const normalizedUsername = username.trim().toLowerCase().replace(/\s+/g, '_');
     if (normalizedUsername !== username) {
       setUsername(normalizedUsername);
     }
 
+    if (normalizedUsername.length < 3 || !/^[a-z0-9_.@-]+$/.test(normalizedUsername)) {
+      setError(
+        'Username minimal 3 karakter dan hanya boleh berisi huruf kecil, angka, titik (.), atau garis bawah (_).',
+      );
+      return;
+    }
+
+    const minPwdLen = role === 'admin' && needsAdminClaim ? 6 : 4;
+    if (password.length < minPwdLen) {
+      setError(`Kata sandi minimal ${minPwdLen} karakter.`);
+      return;
+    }
+
     if (role === 'student' && mode === 'register') {
+      if (displayName.trim().length < 2) {
+        setError('Nama Panggilan / Tampilan minimal 2 karakter.');
+        return;
+      }
       if (password !== confirmPassword) {
         setError('Konfirmasi kata sandi tidak cocok. Periksa kembali kata sandi Anda.');
         return;
@@ -317,30 +390,36 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
           }),
         });
         setAuthToken(res.token, 'classroom');
-        await finishLogin();
+        await finishLogin(false);
         return;
       }
 
-      const res = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/classroom-login', {
-        method: 'POST',
-        body: JSON.stringify({
-          role,
-          gradeLevel,
-          displayName: displayName.trim(),
-          username: normalizedUsername,
-          password,
-          securityQuestion: mode === 'register' ? securityQuestion : undefined,
-          securityAnswer: mode === 'register' ? securityAnswer.trim() : undefined,
-          isRegister: role !== 'admin' && mode === 'register',
-        }),
-      });
+      const res = await apiFetch<{ token: string; user: UserProfile; isNewUser?: boolean }>(
+        '/api/auth/classroom-login',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            role,
+            gradeLevel,
+            displayName: displayName.trim(),
+            username: normalizedUsername,
+            password,
+            securityQuestion: mode === 'register' ? securityQuestion : undefined,
+            securityAnswer: mode === 'register' ? securityAnswer.trim() : undefined,
+            isRegister: role !== 'admin' && mode === 'register',
+          }),
+        },
+      );
       setAuthToken(res.token, 'classroom');
-      await finishLogin();
+      await finishLogin(Boolean(res.isNewUser));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal masuk ke SMILE LEARNING QUEST.';
       setError(msg);
       if (role === 'student' && mode === 'register' && msg.toLowerCase().includes('sudah terdaftar')) {
         setAlreadyRegisteredHint(true);
+      }
+      if (role === 'student' && mode === 'login' && msg.toLowerCase().includes('belum terdaftar')) {
+        setNotRegisteredHint(true);
       }
     } finally {
       setLoading(false);
@@ -491,6 +570,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                     if (item.id === 'admin') setMode('login');
                     setError(null);
                     setAlreadyRegisteredHint(false);
+                    setNotRegisteredHint(false);
                     setForgotSuccess(null);
                   }}
                   className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 px-3 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
@@ -540,7 +620,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                 <span>
                   {role === 'admin'
                     ? 'Masuk Admin dengan Akun Google (opa.alam03@gmail.com)'
-                    : 'Masuk Cepat dengan Akun Google'}
+                    : 'Masuk / Daftar Cepat dengan Google'}
                 </span>
               </button>
 
@@ -561,8 +641,24 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
               <button
                 type="button"
                 onClick={() => {
+                  setMode('login');
+                  setError(null);
+                  setAlreadyRegisteredHint(false);
+                  setNotRegisteredHint(false);
+                }}
+                className={`flex-1 rounded-md py-1.5 text-xs font-semibold cursor-pointer ${
+                  mode === 'login' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                Masuk Akun
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setMode('register');
                   setError(null);
+                  setAlreadyRegisteredHint(false);
+                  setNotRegisteredHint(false);
                   setForgotSuccess(null);
                 }}
                 className={`flex-1 rounded-md py-1.5 text-xs font-semibold cursor-pointer ${
@@ -574,22 +670,12 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
               <button
                 type="button"
                 onClick={() => {
-                  setMode('login');
-                  setError(null);
-                }}
-                className={`flex-1 rounded-md py-1.5 text-xs font-semibold cursor-pointer ${
-                  mode === 'login' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'
-                }`}
-              >
-                Masuk Akun
-              </button>
-              <button
-                type="button"
-                onClick={() => {
                   setMode('forgot');
                   setForgotStep('lookup');
                   setForgotInfo(null);
                   setError(null);
+                  setAlreadyRegisteredHint(false);
+                  setNotRegisteredHint(false);
                   setForgotSuccess(null);
                 }}
                 className={`flex-1 rounded-md py-1.5 text-xs font-semibold cursor-pointer ${
@@ -979,8 +1065,15 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                     placeholder={role === 'admin' ? 'admin' : 'Contoh: arya_7'}
                     required
                     minLength={3}
+                    autoCapitalize="none"
+                    autoCorrect="off"
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
                   />
+                  {mode === 'register' && role !== 'admin' && (
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Huruf kecil, angka, titik, atau _, min. 3 karakter.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <div className="flex items-center justify-between mb-1">
@@ -995,6 +1088,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                           setMode('forgot');
                           setForgotStep('lookup');
                           setError(null);
+                          setNotRegisteredHint(false);
                         }}
                         className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
                       >
@@ -1002,17 +1096,27 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                       </button>
                     )}
                   </div>
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={
-                      mode === 'register' ? 'Buat kata sandi (min. 4 karakter)' : 'Kata sandi akun Anda'
-                    }
-                    required
-                    minLength={role === 'admin' && needsAdminClaim ? 6 : 4}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={
+                        mode === 'register' ? 'Buat kata sandi (min. 4 karakter)' : 'Kata sandi akun Anda'
+                      }
+                      required
+                      minLength={role === 'admin' && needsAdminClaim ? 6 : 4}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-9 text-sm focus:border-blue-600 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1022,15 +1126,29 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Konfirmasi Kata Sandi
                     </label>
-                    <input
-                      type="password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Ulangi kata sandi yang Anda buat"
-                      required
-                      minLength={4}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Ulangi kata sandi yang Anda buat"
+                        required
+                        minLength={4}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-9 text-sm focus:border-blue-600 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((v) => !v)}
+                        aria-label={showConfirmPassword ? 'Sembunyikan konfirmasi sandi' : 'Lihat konfirmasi sandi'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        {showConfirmPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3">
@@ -1078,6 +1196,19 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                       Beralih ke Tab Masuk Akun &rarr;
                     </button>
                   )}
+                  {notRegisteredHint && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('register');
+                        setError(null);
+                        setNotRegisteredHint(false);
+                      }}
+                      className="inline-flex items-center rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
+                    >
+                      Beralih ke Tab Daftar Akun Baru &rarr;
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -1096,6 +1227,42 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                         ? 'Daftar & Mulai Bermain'
                         : 'Masuk ke Dunia SMILE LEARNING QUEST'}
               </button>
+
+              {role !== 'admin' && (
+                <div className="text-center text-xs text-slate-600 pt-1">
+                  {mode === 'login' ? (
+                    <>
+                      Pemain baru?{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('register');
+                          setError(null);
+                          setNotRegisteredHint(false);
+                        }}
+                        className="font-bold text-blue-700 hover:underline cursor-pointer"
+                      >
+                        Daftar Akun Baru di sini
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      Sudah punya akun?{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('login');
+                          setError(null);
+                          setAlreadyRegisteredHint(false);
+                        }}
+                        className="font-bold text-blue-700 hover:underline cursor-pointer"
+                      >
+                        Masuk Akun di sini
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </form>
           )}
         </div>

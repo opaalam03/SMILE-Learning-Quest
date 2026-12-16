@@ -2,6 +2,16 @@ import type { Server as HttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { AvatarConfig } from '../db/schema.ts';
 import { authenticateToken } from './auth.ts';
+import {
+  ALL_ISLAND_SLUGS,
+  ALLOWED_ISLAND_SET,
+  MAX_PLAYERS_PER_ROOM,
+  MP_INSTANCE_ID,
+  deleteMpPlayer,
+  fetchAllLiveMpPlayers,
+  upsertMpPlayer,
+  type BridgePlayerRow,
+} from './mpBridge.ts';
 
 export const ALLOWED_EMOTES = new Set([
   'wave',
@@ -44,31 +54,20 @@ interface ClientSession {
   islandSlug: string;
 }
 
-export const MAX_PLAYERS_PER_ROOM = 20;
-
-const ALL_ISLAND_SLUGS = [
-  'smile-central',
-  'english-island',
-  'literacy-island',
-  'numeracy-island',
-  'hots-island',
-  'life-skill-island',
-  'harmony-island',
-  'master-island',
-  'innovation-island',
-  'summit-island',
-  'bonus-sky-arena',
-  'bonus-galaxy-festival',
-] as const;
-
-const ALLOWED_ISLAND_SET = new Set<string>(ALL_ISLAND_SLUGS);
+export { MAX_PLAYERS_PER_ROOM };
 
 export class SmileQuestMultiplayerServer {
   public readonly isRealtime = true;
   private wss: WebSocketServer;
   private rooms = new Map<string, Map<number, RoomPlayer>>();
+  private externalPlayers = new Map<number, BridgePlayerRow>();
+  private dirtyUserIds = new Set<number>();
+  private lastBridgeSyncAt = new Map<number, number>();
   private clientsByUserId = new Map<number, ClientSession>();
   private parties = new Map<string, { code: string; islandSlug: string; memberIds: number[] }>();
+  private syncTimer: ReturnType<typeof setInterval> | null = null;
+  private idleTickCounter = 0;
+  private pollingBridge = false;
 
   constructor(httpServer: HttpServer) {
     this.wss = new WebSocketServer({ noServer: true });
@@ -105,6 +104,9 @@ export class SmileQuestMultiplayerServer {
           // ignore
         }
       }
+
+      // Remove from external cache if migrating from another instance/HTTP fallback to this WS
+      this.externalPlayers.delete(user.id);
 
       let activeIsland = requestedIsland;
       let redirectedFromFull = false;
@@ -152,12 +154,9 @@ export class SmileQuestMultiplayerServer {
       this.getOrCreateRoom(roomId).set(user.id, player);
 
       this.sendFullRoomState(session);
-      this.broadcastToRoom(
-        roomId,
-        { type: 'player:joined', player },
-        user.id,
-      );
+      this.broadcastToRoom(roomId, { type: 'player:joined', player }, user.id);
       this.broadcastRoomCounts();
+      void this.pushPlayerToBridge(player);
 
       if (redirectedFromFull && ws.readyState === WebSocket.OPEN) {
         ws.send(
@@ -185,10 +184,158 @@ export class SmileQuestMultiplayerServer {
         if (active && active.ws === ws) {
           this.removePlayerFromRoom(user.id);
           this.clientsByUserId.delete(user.id);
+          this.dirtyUserIds.delete(user.id);
+          this.lastBridgeSyncAt.delete(user.id);
+          void deleteMpPlayer(user.id, MP_INSTANCE_ID);
           this.broadcastRoomCounts();
         }
       });
     });
+
+    // Periodic bridge sync between ais-dev / ais-pre / HTTP fallback clients
+    this.syncTimer = setInterval(() => {
+      void this.tickBridge();
+    }, 450);
+  }
+
+  private async pushPlayerToBridge(
+    player: RoomPlayer,
+    emote?: { emote: string; at: number },
+  ): Promise<void> {
+    this.lastBridgeSyncAt.set(player.userId, Date.now());
+    this.dirtyUserIds.delete(player.userId);
+    await upsertMpPlayer({
+      ...player,
+      instanceId: MP_INSTANCE_ID,
+      lastEmote: emote?.emote,
+      lastEmoteAt: emote?.at,
+    });
+  }
+
+  private async tickBridge(): Promise<void> {
+    if (this.pollingBridge) return;
+    this.pollingBridge = true;
+    try {
+      this.idleTickCounter += 1;
+      const now = Date.now();
+
+      // Flush dirty local movements + 5s keepalive for idle local WS players
+      for (const session of this.clientsByUserId.values()) {
+        const player = this.rooms.get(session.roomId)?.get(session.userId);
+        if (!player) continue;
+        const lastSync = this.lastBridgeSyncAt.get(player.userId) ?? 0;
+        if (this.dirtyUserIds.has(player.userId) || now - lastSync >= 4500) {
+          await this.pushPlayerToBridge(player);
+        }
+      }
+
+      // Poll every 450ms when local WS clients exist, or every ~2.25s when idle
+      if (this.clientsByUserId.size === 0 && this.idleTickCounter % 5 !== 0) {
+        return;
+      }
+
+      const rows = await fetchAllLiveMpPlayers();
+      const nextExternal = new Map<number, BridgePlayerRow>();
+      for (const row of rows) {
+        if (row.instanceId === MP_INSTANCE_ID) continue;
+        if (this.clientsByUserId.has(row.userId)) continue;
+        nextExternal.set(row.userId, row);
+      }
+
+      let countsChanged = false;
+
+      // Detect left or room-switched external players
+      for (const [uid, prev] of this.externalPlayers.entries()) {
+        const next = nextExternal.get(uid);
+        if (!next) {
+          countsChanged = true;
+          this.broadcastToRoom(prev.roomId, { type: 'player:left', userId: uid });
+        } else if (next.roomId !== prev.roomId) {
+          countsChanged = true;
+          this.broadcastToRoom(prev.roomId, { type: 'player:left', userId: uid });
+          this.broadcastToRoom(next.roomId, {
+            type: 'player:joined',
+            player: this.toRoomPlayer(next),
+          });
+        }
+      }
+
+      // Detect new, updated, moved, or emoting external players
+      for (const [uid, next] of nextExternal.entries()) {
+        const prev = this.externalPlayers.get(uid);
+        if (!prev) {
+          countsChanged = true;
+          this.broadcastToRoom(next.roomId, {
+            type: 'player:joined',
+            player: this.toRoomPlayer(next),
+          });
+          continue;
+        }
+        if (prev.roomId === next.roomId) {
+          if (
+            prev.characterName !== next.characterName ||
+            prev.level !== next.level ||
+            prev.xp !== next.xp
+          ) {
+            this.broadcastToRoom(next.roomId, {
+              type: 'player:updated',
+              player: this.toRoomPlayer(next),
+            });
+          } else if (
+            Math.abs(prev.x - next.x) > 0.01 ||
+            Math.abs(prev.y - next.y) > 0.01 ||
+            Math.abs(prev.z - next.z) > 0.01 ||
+            Math.abs(prev.ry - next.ry) > 0.01 ||
+            prev.animState !== next.animState
+          ) {
+            this.broadcastToRoom(next.roomId, {
+              type: 'player:moved',
+              userId: next.userId,
+              x: next.x,
+              y: next.y,
+              z: next.z,
+              ry: next.ry,
+              animState: next.animState,
+            });
+          }
+          if (next.lastEmote && next.lastEmoteAt > prev.lastEmoteAt) {
+            this.broadcastToRoom(next.roomId, {
+              type: 'player:emote',
+              userId: next.userId,
+              characterName: next.characterName,
+              emote: next.lastEmote,
+              timestamp: next.lastEmoteAt,
+            });
+          }
+        }
+      }
+
+      this.externalPlayers = nextExternal;
+      if (countsChanged) {
+        this.broadcastRoomCounts();
+      }
+    } finally {
+      this.pollingBridge = false;
+    }
+  }
+
+  private toRoomPlayer(row: BridgePlayerRow): RoomPlayer {
+    return {
+      userId: row.userId,
+      characterName: row.characterName,
+      gradeLevel: row.gradeLevel,
+      level: row.level,
+      xp: row.xp,
+      avatarConfig: row.avatarConfig,
+      islandSlug: row.islandSlug,
+      roomId: row.roomId,
+      x: row.x,
+      y: row.y,
+      z: row.z,
+      ry: row.ry,
+      animState: row.animState,
+      partyCode: row.partyCode,
+    };
   }
 
   public getActiveStats() {
@@ -196,14 +343,25 @@ export class SmileQuestMultiplayerServer {
     for (const slug of ALL_ISLAND_SLUGS) {
       islandCounts[slug] = 0;
     }
+    const seenUserIds = new Set<number>();
     for (const room of this.rooms.values()) {
       for (const p of room.values()) {
+        seenUserIds.add(p.userId);
         islandCounts[p.islandSlug] = (islandCounts[p.islandSlug] || 0) + 1;
       }
     }
+    for (const ext of this.externalPlayers.values()) {
+      if (seenUserIds.has(ext.userId)) continue;
+      seenUserIds.add(ext.userId);
+      islandCounts[ext.islandSlug] = (islandCounts[ext.islandSlug] || 0) + 1;
+    }
+    const activeRooms = new Set<string>(this.rooms.keys());
+    for (const ext of this.externalPlayers.values()) {
+      activeRooms.add(ext.roomId);
+    }
     return {
-      totalOnline: this.clientsByUserId.size,
-      roomCount: this.rooms.size,
+      totalOnline: seenUserIds.size,
+      roomCount: activeRooms.size,
       maxPlayers: MAX_PLAYERS_PER_ROOM,
       islandCounts,
     };
@@ -220,6 +378,7 @@ export class SmileQuestMultiplayerServer {
     if (!player) return;
     Object.assign(player, patch);
     this.broadcastToRoom(session.roomId, { type: 'player:updated', player });
+    void this.pushPlayerToBridge(player);
   }
 
   private sanitizeIsland(slug: string): string {
@@ -238,8 +397,24 @@ export class SmileQuestMultiplayerServer {
     return `${islandSlug}-1`;
   }
 
+  private getCombinedPlayersForRoom(roomId: string): RoomPlayer[] {
+    const byId = new Map<number, RoomPlayer>();
+    const localRoom = this.rooms.get(roomId);
+    if (localRoom) {
+      for (const p of localRoom.values()) {
+        byId.set(p.userId, p);
+      }
+    }
+    for (const ext of this.externalPlayers.values()) {
+      if (ext.roomId === roomId && !byId.has(ext.userId)) {
+        byId.set(ext.userId, this.toRoomPlayer(ext));
+      }
+    }
+    return Array.from(byId.values());
+  }
+
   private getIslandPlayerCount(islandSlug: string): number {
-    return this.rooms.get(this.getRoomIdForIsland(islandSlug))?.size ?? 0;
+    return this.getCombinedPlayersForRoom(this.getRoomIdForIsland(islandSlug)).length;
   }
 
   private isIslandFull(islandSlug: string): boolean {
@@ -300,10 +475,9 @@ export class SmileQuestMultiplayerServer {
   }
 
   private sendFullRoomState(session: ClientSession) {
-    const room = this.rooms.get(session.roomId);
-    if (!room) return;
-    const players = Array.from(room.values());
-    const me = room.get(session.userId);
+    const players = this.getCombinedPlayersForRoom(session.roomId);
+    if (players.length === 0) return;
+    const me = players.find((p) => p.userId === session.userId);
     const party = me?.partyCode ? this.parties.get(me.partyCode) ?? null : null;
     const stats = this.getActiveStats();
     if (session.ws.readyState === WebSocket.OPEN) {
@@ -372,6 +546,7 @@ export class SmileQuestMultiplayerServer {
       const anim = msg.animState;
       player.animState =
         anim === 'walk' || anim === 'run' || anim === 'jump' ? anim : 'idle';
+      this.dirtyUserIds.add(player.userId);
 
       this.broadcastToRoom(
         session.roomId,
@@ -403,6 +578,7 @@ export class SmileQuestMultiplayerServer {
       }
       if (changed) {
         this.broadcastToRoom(session.roomId, { type: 'player:updated', player });
+        void this.pushPlayerToBridge(player);
       }
       return;
     }
@@ -410,13 +586,15 @@ export class SmileQuestMultiplayerServer {
     if (type === 'player:emote') {
       const emote = typeof msg.emote === 'string' ? msg.emote : '';
       if (!ALLOWED_EMOTES.has(emote)) return;
+      const now = Date.now();
       this.broadcastToRoom(session.roomId, {
         type: 'player:emote',
         userId: player.userId,
         characterName: player.characterName,
         emote,
-        timestamp: Date.now(),
+        timestamp: now,
       });
+      void this.pushPlayerToBridge(player, { emote, at: now });
       return;
     }
 
@@ -456,6 +634,7 @@ export class SmileQuestMultiplayerServer {
       this.sendFullRoomState(session);
       this.broadcastToRoom(nextRoomId, { type: 'player:joined', player }, player.userId);
       this.broadcastRoomCounts();
+      void this.pushPlayerToBridge(player);
       return;
     }
 

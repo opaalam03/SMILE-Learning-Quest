@@ -462,7 +462,7 @@ export function BabylonWorldCanvas({
     };
 
     const resolveHorizontalObstacles = () => {
-      const margin = 0.32;
+      const margin = activeVehicle ? (activeVehicle.vehicleType === 'car' ? 1.15 : 0.72) : 0.32;
       const footY = myRig.root.position.y;
       for (const p of world.platforms) {
         if (p.walkableOnly) continue;

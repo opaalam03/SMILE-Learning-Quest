@@ -142,6 +142,22 @@ export async function getOrCreateFirebaseUser(
   const isVerifiedOwnerAdmin = Boolean(
     emailVerified && email.trim().toLowerCase() === OWNER_ADMIN_EMAIL,
   );
+  const existing = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
+
+  if (existing[0]) {
+    const nextRole = isVerifiedOwnerAdmin ? 'admin' : existing[0].role;
+    const needsUpdate = existing[0].email !== email || existing[0].role !== nextRole;
+    if (!needsUpdate) {
+      return sanitizeUser(existing[0]);
+    }
+    const updated = await db
+      .update(users)
+      .set({ email, role: nextRole })
+      .where(eq(users.uid, uid))
+      .returning();
+    return sanitizeUser(updated[0]);
+  }
+
   const defaultSchool = await db
     .select()
     .from(schools)
@@ -159,19 +175,7 @@ export async function getOrCreateFirebaseUser(
     classId = defaultClass[0]?.id ?? null;
   }
 
-  const safeName = (displayName || email.split('@')[0] || 'Petualang SMILE').slice(0, 40);
-  const existing = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
-
-  if (existing[0]) {
-    const nextHearts = Math.min(existing[0].maxHearts, existing[0].hearts + 1);
-    const nextRole = isVerifiedOwnerAdmin ? 'admin' : existing[0].role;
-    const updated = await db
-      .update(users)
-      .set({ email, role: nextRole, hearts: nextHearts, lastActiveAt: new Date() })
-      .where(eq(users.uid, uid))
-      .returning();
-    return sanitizeUser(updated[0]);
-  }
+  const safeName = (displayName?.trim() || email.split('@')[0] || 'Petualang SMILE').slice(0, 40);
 
   const inserted = await db
     .insert(users)

@@ -28,6 +28,7 @@ export default function App() {
     loggedUser: UserProfile,
     loggedSchool: SchoolInfo | null,
     loggedClass: ClassInfo | null,
+    isNewAccount = false,
   ) => {
     setUser(loggedUser);
     setSchool(loggedSchool);
@@ -37,12 +38,12 @@ export default function App() {
       setScreen('admin_dashboard');
     } else if (loggedUser.role === 'teacher') {
       setScreen('teacher_dashboard');
-    } else if (loggedUser.xp > 0 || loggedUser.level > 1 || loggedUser.currentIsland !== 'smile-central') {
-      // Returning student resumes directly at their saved island and level
-      setScreen('play');
-    } else {
+    } else if (isNewAccount || !loggedUser.avatarConfig) {
       // New student customizes avatar before entering SMILE CENTRAL
       setScreen('avatar');
+    } else {
+      // Returning student enters the game directly at their saved island and level
+      setScreen('play');
     }
   };
 

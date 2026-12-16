@@ -1671,12 +1671,14 @@ function buildTuanGuruNpc(
   z: number,
   shadow: ShadowGenerator,
   animatedMeshes: BuiltIslandWorld['animatedMeshes'],
+  isRoadBeltFn?: (tx: number, tz: number) => boolean,
 ): BuiltTuanGuruHandle {
   const isClearRoad = (tx: number, tz: number) => {
     const r = Math.hypot(tx, tz);
     if (r < 6.8) return false;
-    if (r >= 9.4 && r <= 16.8) return false;
-    if (r >= 56.2 && r <= 71.2) return false;
+    if (r >= 9.4 && r <= 17.4) return false;
+    if (isRoadBeltFn && isRoadBeltFn(tx, tz)) return false;
+    if (!isRoadBeltFn && r >= 56.2 && r <= 71.2) return false;
     return true;
   };
   // Scenic resting grove landmark so players know where Tuan Guru's base sanctuary is
@@ -1842,6 +1844,7 @@ function buildHabitBooth(
   z: number,
   shadow: ShadowGenerator,
   animatedMeshes: BuiltIslandWorld['animatedMeshes'],
+  platforms?: PlatformCollider[],
 ): InteractiveHotspot {
   const group = new TransformNode(`habitBooth_${id}`, scene);
   group.position = new Vector3(x, 0, z);
@@ -1910,6 +1913,16 @@ function buildHabitBooth(
   sign.position = new Vector3(0, 4.35, 0);
   sign.parent = group;
 
+  platforms?.push({
+    id: `hb_col_${id}`,
+    minX: x - 1.55,
+    maxX: x + 1.55,
+    minZ: z - 0.35,
+    maxZ: z + 0.95,
+    minY: 0,
+    topY: 1.45,
+  });
+
   return {
     id,
     kind: 'habit',
@@ -1931,6 +1944,7 @@ function buildMathChallengeBooth(
   z: number,
   shadow: ShadowGenerator,
   animatedMeshes: BuiltIslandWorld['animatedMeshes'],
+  platforms?: PlatformCollider[],
 ): InteractiveHotspot {
   const group = new TransformNode(`mathBooth_${id}`, scene);
   group.position = new Vector3(x, 0, z);
@@ -2005,6 +2019,16 @@ function buildMathChallengeBooth(
   sign.position = new Vector3(0, 5.1, 0);
   sign.parent = group;
 
+  platforms?.push({
+    id: `mb_col_${id}`,
+    minX: x - 1.4,
+    maxX: x + 1.4,
+    minZ: z - 0.4,
+    maxZ: z + 0.9,
+    minY: 0,
+    topY: 1.45,
+  });
+
   return {
     id: `math_${id}`,
     kind: 'math',
@@ -2025,6 +2049,7 @@ function buildIslandClockTower(
   z: number,
   shadow: ShadowGenerator,
   isEng = false,
+  platforms?: PlatformCollider[],
 ): { hotspot: InteractiveHotspot; updateClock: (now: Date) => void } {
   const tower = new TransformNode('clockTowerRoot', scene);
   tower.position = new Vector3(x, 0, z);
@@ -2111,6 +2136,16 @@ function buildIslandClockTower(
   };
 
   updateClock(new Date());
+
+  platforms?.push({
+    id: 'clock_tower_col',
+    minX: x - 2.15,
+    maxX: x + 2.15,
+    minZ: z - 2.15,
+    maxZ: z + 2.15,
+    minY: 0,
+    topY: 6.5,
+  });
 
   return {
     hotspot: {
@@ -2820,6 +2855,16 @@ function buildCivicBuildings(
   );
   polSign.position = new Vector3(0, 4.3, 0);
   polSign.parent = pol;
+
+  platforms.push({
+    id: `pol_col_${islandSlug}`,
+    minX: px - 2.35,
+    maxX: px + 2.35,
+    minZ: pz - 1.95,
+    maxZ: pz + 1.95,
+    minY: 0,
+    topY: 3.3,
+  });
 
   hotspots.push({
     id: 'civic_police',
@@ -5462,6 +5507,7 @@ function buildTrashBinStation(
   x: number,
   z: number,
   shadow: ShadowGenerator,
+  platforms?: PlatformCollider[],
 ): InteractiveHotspot {
   const isEng = id === 'english-island';
   const station = new TransformNode(`trashStation_${id}`, scene);
@@ -5502,6 +5548,16 @@ function buildTrashBinStation(
   );
   sign.position = new Vector3(0, 2.95, 0);
   sign.parent = station;
+
+  platforms?.push({
+    id: `ts_col_${id}`,
+    minX: x - 1.9,
+    maxX: x + 1.9,
+    minZ: z - 0.65,
+    maxZ: z + 0.65,
+    minY: 0,
+    topY: 1.75,
+  });
 
   return {
     id: `trash_bin_${id}`,
@@ -9319,6 +9375,7 @@ function buildSmartMarketStall(
   z: number,
   shadow: ShadowGenerator,
   animatedMeshes: BuiltIslandWorld['animatedMeshes'],
+  platforms?: PlatformCollider[],
 ): InteractiveHotspot {
   const stall = new TransformNode(`marketStall_${islandSlug}`, scene);
   stall.position = new Vector3(x, 0, z);
@@ -9371,6 +9428,16 @@ function buildSmartMarketStall(
   sign.position = new Vector3(0, 4.55, 0);
   sign.parent = stall;
 
+  platforms?.push({
+    id: `mk_col_${islandSlug}`,
+    minX: x - 1.8,
+    maxX: x + 1.8,
+    minZ: z + 0.05,
+    maxZ: z + 1.25,
+    minY: 0,
+    topY: 1.4,
+  });
+
   return {
     id: `market_stall_${islandSlug}`,
     kind: 'market',
@@ -9392,6 +9459,7 @@ function buildEnglishVillageZone(
   shadow: ShadowGenerator,
   npcRigs: AvatarRig[],
   animatedMeshes: BuiltIslandWorld['animatedMeshes'],
+  platforms?: PlatformCollider[],
 ): InteractiveHotspot {
   const village = new TransformNode(`engVillage_${islandSlug}`, scene);
   village.position = new Vector3(x, 0, z);
@@ -9573,6 +9641,27 @@ function buildEnglishVillageZone(
   );
   mainSign.position = new Vector3(0, 5.25, 0);
   mainSign.parent = village;
+
+  platforms?.push(
+    {
+      id: `ev_table_col_${islandSlug}`,
+      minX: x - 3.2,
+      maxX: x - 1.0,
+      minZ: z + 1.05,
+      maxZ: z + 2.25,
+      minY: 0,
+      topY: 1.3,
+    },
+    {
+      id: `ev_chair_col_${islandSlug}`,
+      minX: x + 1.4,
+      maxX: x + 2.3,
+      minZ: z + 1.35,
+      maxZ: z + 2.15,
+      minY: 0,
+      topY: 1.5,
+    },
+  );
 
   return {
     id: `english_village_${islandSlug}`,
@@ -9817,7 +9906,7 @@ function buildEnglishObjectsShowcase(
 ) {
   // Welcome Archway + 5 Large Labeled 3D Objects around Kampung Inggris Central Plaza (clear of center fountain & inner road)
   const arch = new TransformNode('engWelcomeArch', scene);
-  arch.position = new Vector3(0, 0, -18.5);
+  arch.position = new Vector3(0, 0, -21.0);
   for (const ax of [-3.4, 3.4]) {
     const col = MeshBuilder.CreateCylinder(`ewCol_${ax}`, { diameter: 0.42, height: 4.0, tessellation: 10 }, scene);
     col.position = new Vector3(ax, 2.0, 0);
@@ -9841,9 +9930,9 @@ function buildEnglishObjectsShowcase(
   welcomeSign.position = new Vector3(0, 5.15, 0);
   welcomeSign.parent = arch;
 
-  // 1. Globe on Pedestal (-8.5, -21.0)
+  // 1. Globe on Pedestal (-8.5, -23.5)
   const globeStand = new TransformNode('engObjGlobe', scene);
-  globeStand.position = new Vector3(-8.5, 0, -21.0);
+  globeStand.position = new Vector3(-8.5, 0, -23.5);
   const gPed = MeshBuilder.CreateCylinder('eG_ped', { diameter: 1.5, height: 1.1, tessellation: 12 }, scene);
   gPed.position.y = 0.55;
   gPed.material = mat(scene, 'eG_pedM', '#F8FAFC');
@@ -9857,9 +9946,9 @@ function buildEnglishObjectsShowcase(
   gSign.position = new Vector3(0, 3.25, 0);
   gSign.parent = globeStand;
 
-  // 2. Guitar on Display (8.5, -21.0)
+  // 2. Guitar on Display (8.5, -23.5)
   const guitarStand = new TransformNode('engObjGuitar', scene);
-  guitarStand.position = new Vector3(8.5, 0, -21.0);
+  guitarStand.position = new Vector3(8.5, 0, -23.5);
   const guPed = MeshBuilder.CreateCylinder('eGu_ped', { diameter: 1.5, height: 0.9, tessellation: 12 }, scene);
   guPed.position.y = 0.45;
   guPed.material = mat(scene, 'eGu_pedM', '#F8FAFC');
@@ -9877,9 +9966,9 @@ function buildEnglishObjectsShowcase(
   guSign.position = new Vector3(0, 3.5, 0);
   guSign.parent = guitarStand;
 
-  // 3. Umbrella (-9.5, -28.0)
+  // 3. Umbrella (-9.5, -30.5)
   const umbStand = new TransformNode('engObjUmb', scene);
-  umbStand.position = new Vector3(-9.5, 0, -28.0);
+  umbStand.position = new Vector3(-9.5, 0, -30.5);
   const uPole = MeshBuilder.CreateCylinder('eU_pole', { diameter: 0.12, height: 2.3, tessellation: 8 }, scene);
   uPole.position.y = 1.15;
   uPole.material = mat(scene, 'eU_poleM', '#475569');
@@ -9892,9 +9981,9 @@ function buildEnglishObjectsShowcase(
   uSign.position = new Vector3(0, 3.2, 0);
   uSign.parent = umbStand;
 
-  // 4. Telescope (9.5, -28.0)
+  // 4. Telescope (9.5, -30.5)
   const telStand = new TransformNode('engObjTel', scene);
-  telStand.position = new Vector3(9.5, 0, -28.0);
+  telStand.position = new Vector3(9.5, 0, -30.5);
   const tTripod = MeshBuilder.CreateCylinder('eT_tri', { diameterTop: 0.25, diameterBottom: 1.1, height: 1.5, tessellation: 6 }, scene);
   tTripod.position.y = 0.75;
   tTripod.material = mat(scene, 'eT_triM', '#334155');
@@ -10805,10 +10894,20 @@ function buildIslandUniqueMonument(
   animatedMeshes: BuiltIslandWorld['animatedMeshes'],
   originX = 0,
   originZ = -30.5,
+  platforms?: PlatformCollider[],
 ) {
   if (!style) return;
   const mon = new TransformNode(`mon_${style}`, scene);
   mon.position = new Vector3(originX, 0.45, originZ);
+  platforms?.push({
+    id: `mon_col_${style}`,
+    minX: originX - 2.4,
+    maxX: originX + 2.4,
+    minZ: originZ - 2.0,
+    maxZ: originZ + 2.0,
+    minY: 0,
+    topY: 4.5,
+  });
 
   if (style === 'book') {
     const pedestal = MeshBuilder.CreateBox('monBookPed', { width: 4.5, height: 2.2, depth: 3.4 }, scene);
@@ -11134,64 +11233,144 @@ export function buildIslandWorld(
     return Math.hypot(x, z);
   };
 
-  const innerMaxSD = islandShape === 'square' ? 50.5 : islandShape === 'diamond' ? 53.0 : 51.0;
+  const innerMaxSD = islandShape === 'square' ? 55.5 : islandShape === 'diamond' ? 57.5 : 57.0;
 
-  const isRoadOrFountainBelt = (x: number, z: number) => {
-    if (Math.hypot(x, z) < 17.6) return true;
+  // Exact road, traffic-pole & shoreline belt exclusion covering every lane, curb & intersection
+  const isRoadOrFountainBelt = (x: number, z: number, allowCoast = false) => {
+    const centerBlockR = islandShape === 'circle' ? 16.5 : 17.2;
+    if (Math.hypot(x, z) < centerBlockR) return true;
+    const coastLimit = islandRadius - (allowCoast ? 1.8 : 3.4);
     if (islandShape === 'square') {
       const m = Math.max(Math.abs(x), Math.abs(z));
-      if ((Math.abs(x) < 6.4 || Math.abs(z) < 6.4) && m < 69.0) return true;
-      if (m >= 54.5 && m <= 69.5) return true;
-      if (m > islandRadius - 3.5) return true;
+      if ((Math.abs(x) < 4.9 || Math.abs(z) < 4.9) && m < 67.5) return true;
+      if (m >= 56.8 && m <= 67.2) return true;
+      if (m > coastLimit) return true;
       return false;
     }
     if (islandShape === 'diamond') {
       const d = Math.abs(x) + Math.abs(z);
-      if ((Math.abs(x) < 6.4 || Math.abs(z) < 6.4) && d < 74.0) return true;
-      if (d >= 57.5 && d <= 74.5) return true;
-      if (d > islandRadius - 4.0) return true;
+      if ((Math.abs(x) < 4.9 || Math.abs(z) < 4.9) && d < 73.5) return true;
+      if (d >= 59.0 && d <= 73.0) return true;
+      if (
+        Math.hypot(x - 66, z) < 5.9 ||
+        Math.hypot(x + 66, z) < 5.9 ||
+        Math.hypot(x, z - 66) < 5.9 ||
+        Math.hypot(x, z + 66) < 5.9
+      ) {
+        return true;
+      }
+      if (d > coastLimit) return true;
       return false;
     }
     const r = Math.hypot(x, z);
-    if (r >= 55.6 && r <= 72.2) return true;
-    if (r > islandRadius - 2.5) return true;
+    if (r >= 58.6 && r <= 69.4) return true;
+    if (r > coastLimit) return true;
     return false;
   };
 
-  // Relocate main stage/plaza off X=0 crossroad on Square & Diamond islands, rotating quadrant per level
+  interface FootprintExtent {
+    negX: number;
+    posX: number;
+    negZ: number;
+    posZ: number;
+  }
+  const placedBoxes: { minX: number; maxX: number; minZ: number; maxZ: number }[] = [];
+
+  const isFootprintClearOfRoads = (cx: number, cz: number, ext: FootprintExtent, allowCoast = false): boolean => {
+    const pad = 0.85;
+    const minX = cx - ext.negX - pad;
+    const maxX = cx + ext.posX + pad;
+    const minZ = cz - ext.negZ - pad;
+    const maxZ = cz + ext.posZ + pad;
+    const stepsX = Math.max(2, Math.ceil((maxX - minX) / 1.4));
+    const stepsZ = Math.max(2, Math.ceil((maxZ - minZ) / 1.4));
+    for (let ix = 0; ix <= stepsX; ix++) {
+      const sx = minX + ((maxX - minX) * ix) / stepsX;
+      for (let iz = 0; iz <= stepsZ; iz++) {
+        const sz = minZ + ((maxZ - minZ) * iz) / stepsZ;
+        if (isRoadOrFountainBelt(sx, sz, allowCoast)) return false;
+      }
+    }
+    return true;
+  };
+
+  const isFootprintFree = (
+    cx: number,
+    cz: number,
+    ext: FootprintExtent,
+    clearance = 1.4,
+    allowCoast = false,
+  ): boolean => {
+    if (!isFootprintClearOfRoads(cx, cz, ext, allowCoast)) return false;
+    const minX = cx - ext.negX - clearance;
+    const maxX = cx + ext.posX + clearance;
+    const minZ = cz - ext.negZ - clearance;
+    const maxZ = cz + ext.posZ + clearance;
+    for (const b of placedBoxes) {
+      if (maxX > b.minX && minX < b.maxX && maxZ > b.minZ && minZ < b.maxZ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const registerFootprint = (cx: number, cz: number, ext: FootprintExtent) => {
+    placedBoxes.push({
+      minX: cx - ext.negX,
+      maxX: cx + ext.posX,
+      minZ: cz - ext.negZ,
+      maxZ: cz + ext.posZ,
+    });
+  };
+
+  // Relocate main stage/plaza cleanly away from center ring road, crossroads, and outer roads
   const sqStageQuadrants: [number, number][] = [
-    [27, -27],
-    [-27, -27],
-    [-27, 27],
-    [27, 27],
+    [28, -28],
+    [-28, -28],
+    [-28, 28],
+    [28, 28],
   ];
   const dmStageQuadrants: [number, number][] = [
-    [20, -20],
-    [-20, -20],
-    [-20, 20],
-    [20, 20],
+    [20.5, -20.5],
+    [-20.5, -20.5],
+    [-20.5, 20.5],
+    [20.5, 20.5],
   ];
   const stagePos: [number, number] =
     islandShape === 'square'
       ? sqStageQuadrants[islandIdx % 4]
       : islandShape === 'diamond'
         ? dmStageQuadrants[islandIdx % 4]
-        : [0, -24.5];
+        : [0, -27.5];
   const monPos: [number, number] =
     islandShape === 'circle'
-      ? [0, -30.5]
-      : [stagePos[0] + (stagePos[0] >= 0 ? 4.2 : -4.2), stagePos[1] + (stagePos[1] >= 0 ? 4.2 : -4.2)];
+      ? [0, -33.5]
+      : islandShape === 'diamond'
+        ? [stagePos[0] + (stagePos[0] >= 0 ? 2.6 : -2.6), stagePos[1] + (stagePos[1] >= 0 ? 2.6 : -2.6)]
+        : [stagePos[0] + (stagePos[0] >= 0 ? 4.2 : -4.2), stagePos[1] + (stagePos[1] >= 0 ? 4.2 : -4.2)];
   const stageNpcPos: [number, number] =
     islandShape === 'circle'
-      ? [0, islandSlug === 'harmony-island' ? -21.5 : -20.5]
-      : [stagePos[0] - (stagePos[0] >= 0 ? 3.8 : -3.8), stagePos[1] - (stagePos[1] >= 0 ? 3.8 : -3.8)];
+      ? [0, islandSlug === 'harmony-island' ? -24.5 : -23.5]
+      : islandShape === 'diamond'
+        ? [stagePos[0] - (stagePos[0] >= 0 ? 2.4 : -2.4), stagePos[1] - (stagePos[1] >= 0 ? 2.4 : -2.4)]
+        : [stagePos[0] - (stagePos[0] >= 0 ? 3.8 : -3.8), stagePos[1] - (stagePos[1] >= 0 ? 3.8 : -3.8)];
+
+  const stageHalfR = islandSlug === 'smile-central' ? 11.2 : islandShape === 'diamond' ? 6.2 : 10.2;
+  registerFootprint(stagePos[0], stagePos[1], { negX: stageHalfR, posX: stageHalfR, negZ: stageHalfR, posZ: stageHalfR });
+  if (isEng) {
+    registerFootprint(0, -21.0, { negX: 4.0, posX: 4.0, negZ: 1.0, posZ: 1.0 });
+    registerFootprint(-8.5, -23.5, { negX: 1.4, posX: 1.4, negZ: 1.4, posZ: 1.4 });
+    registerFootprint(8.5, -23.5, { negX: 1.4, posX: 1.4, negZ: 1.4, posZ: 1.4 });
+    registerFootprint(-9.5, -30.5, { negX: 1.5, posX: 1.5, negZ: 1.5, posZ: 1.5 });
+    registerFootprint(9.5, -30.5, { negX: 1.5, posX: 1.5, negZ: 1.5, posZ: 1.5 });
+  }
 
   const placedInteriorCenters: [number, number][] = [stagePos, monPos, stageNpcPos];
   if (islandSlug === 'smile-central') {
-    placedInteriorCenters.push([-10.5, -21.0]);
+    placedInteriorCenters.push([-10.5, -24.0]);
   }
   if (isEng) {
-    placedInteriorCenters.push([0, -18.5], [-8.5, -21.0], [8.5, -21.0], [-9.5, -28.0], [9.5, -28.0]);
+    placedInteriorCenters.push([0, -21.0], [-8.5, -23.5], [8.5, -23.5], [-9.5, -30.5], [9.5, -30.5]);
   }
 
   const rotateByIsland = (p: [number, number], extraAngle = 0): [number, number] => {
@@ -11201,58 +11380,122 @@ export function buildIslandWorld(
     return [p[0] * c - p[1] * s, p[0] * s + p[1] * c];
   };
 
-  const scaleInteriorPoint = (
+  const placeInteriorBuilding = (
     p: [number, number],
-    minCenterR = 21.5,
-    maxCenterR = 51.0,
-    minClearFromPlaced = 9.2,
+    ext: FootprintExtent,
+    allowOuterFallback = false,
+    clearance = 1.6,
   ): [number, number] => {
     const baseP = islandIdx > 0 && !isEng ? rotateByIsland(p) : p;
     const r = Math.hypot(baseP[0], baseP[1]);
     const ang0 = Math.atan2(baseP[1], baseP[0]);
-    const targetR = Math.max(minCenterR, Math.min(maxCenterR, r * 1.48));
-    let cx = Math.round(Math.cos(ang0) * targetR * 10) / 10;
-    let cz = Math.round(Math.sin(ang0) * targetR * 10) / 10;
-    const isOk = (tx: number, tz: number) => {
-      const sd = shapeDist(tx, tz);
-      if (Math.hypot(tx, tz) < minCenterR || sd > innerMaxSD) return false;
-      if (isRoadOrFountainBelt(tx, tz)) return false;
-      return placedInteriorCenters.every(([px, pz]) => Math.hypot(tx - px, tz - pz) >= minClearFromPlaced);
-    };
-    if (!isOk(cx, cz)) {
-      outerSearch: for (const rad of [targetR, 28, 35, 42, 48, 23]) {
-        const clampedR = Math.max(minCenterR, Math.min(maxCenterR, rad));
-        for (let step = 1; step <= 32; step++) {
-          const a = ang0 + (step % 2 === 0 ? 1 : -1) * Math.ceil(step / 2) * (Math.PI / 16);
-          const tx = Math.round(Math.cos(a) * clampedR * 10) / 10;
-          const tz = Math.round(Math.sin(a) * clampedR * 10) / 10;
-          if (isOk(tx, tz)) {
-            cx = tx;
-            cz = tz;
-            break outerSearch;
+    const targetR = Math.max(22.0, Math.min(48.0, r * 1.48));
+    const initX = Math.round(Math.cos(ang0) * targetR * 10) / 10;
+    const initZ = Math.round(Math.sin(ang0) * targetR * 10) / 10;
+
+    if (shapeDist(initX, initZ) <= innerMaxSD && isFootprintFree(initX, initZ, ext, clearance)) {
+      registerFootprint(initX, initZ, ext);
+      placedInteriorCenters.push([initX, initZ]);
+      return [initX, initZ];
+    }
+
+    // Concentric polar search inside town ring
+    for (const rad of [targetR, 27, 34, 41, 47, 23, 52]) {
+      for (let step = 0; step < 36; step++) {
+        const a = ang0 + (step % 2 === 0 ? 1 : -1) * Math.ceil(step / 2) * ((Math.PI * 2) / 36);
+        const [tx, tz] = getCoastalPoint(islandShape, Math.min(rad, innerMaxSD - 2), a, 0);
+        if (isFootprintFree(tx, tz, ext, clearance)) {
+          registerFootprint(tx, tz, ext);
+          placedInteriorCenters.push([tx, tz]);
+          return [tx, tz];
+        }
+      }
+    }
+
+    // Fine cartesian grid scan across all 4 interior quadrants
+    const scanMax = innerMaxSD - 1;
+    const gridPts: { x: number; z: number; dAng: number }[] = [];
+    for (let gx = -scanMax; gx <= scanMax; gx += 2.5) {
+      for (let gz = -scanMax; gz <= scanMax; gz += 2.5) {
+        const sd = shapeDist(gx, gz);
+        if (sd > scanMax || Math.hypot(gx, gz) < 18.0) continue;
+        let da = Math.abs(Math.atan2(gz, gx) - ang0);
+        if (da > Math.PI) da = Math.PI * 2 - da;
+        gridPts.push({ x: Math.round(gx * 10) / 10, z: Math.round(gz * 10) / 10, dAng: da });
+      }
+    }
+    gridPts.sort((a, b) => a.dAng - b.dAng);
+    for (const gp of gridPts) {
+      if (isFootprintFree(gp.x, gp.z, ext, clearance)) {
+        registerFootprint(gp.x, gp.z, ext);
+        placedInteriorCenters.push([gp.x, gp.z]);
+        return [gp.x, gp.z];
+      }
+    }
+    for (const gp of gridPts) {
+      if (isFootprintFree(gp.x, gp.z, ext, 0.7)) {
+        registerFootprint(gp.x, gp.z, ext);
+        placedInteriorCenters.push([gp.x, gp.z]);
+        return [gp.x, gp.z];
+      }
+    }
+
+    // On compact Diamond islands, overflow non-mandatory-inner structures cleanly to outer park boulevard
+    if (allowOuterFallback || islandShape === 'diamond') {
+      const outerRings = islandShape === 'diamond' ? [82, 88, 94, 78, 99] : [78, 84, 90, 74];
+      for (const rad of outerRings) {
+        for (let step = 0; step < 48; step++) {
+          const a = ang0 + (step % 2 === 0 ? 1 : -1) * Math.ceil(step / 2) * ((Math.PI * 2) / 48);
+          const [tx, tz] = getCoastalPoint(islandShape, rad, a, 0);
+          if (isFootprintFree(tx, tz, ext, clearance)) {
+            registerFootprint(tx, tz, ext);
+            placedInteriorCenters.push([tx, tz]);
+            return [tx, tz];
           }
         }
       }
     }
-    placedInteriorCenters.push([cx, cz]);
-    return [cx, cz];
+
+    // Last-resort interior scan with minimum 0.35m clearance (still strictly road-clear!)
+    for (const gp of gridPts) {
+      if (isFootprintFree(gp.x, gp.z, ext, 0.35)) {
+        registerFootprint(gp.x, gp.z, ext);
+        placedInteriorCenters.push([gp.x, gp.z]);
+        return [gp.x, gp.z];
+      }
+    }
+    registerFootprint(initX, initZ, ext);
+    placedInteriorCenters.push([initX, initZ]);
+    return [initX, initZ];
   };
 
-  const pullInsideRoad = (p: [number, number], maxCenterR: number, minCenterR = 20.0): [number, number] => {
+  const pullInsideRoad = (
+    p: [number, number],
+    maxCenterR: number,
+    minCenterR = 20.0,
+    margin = 1.1,
+  ): [number, number] => {
     const baseP = islandIdx > 0 && !isEng ? rotateByIsland(p, 0.25) : p;
     const r = Math.hypot(baseP[0], baseP[1]);
     const ang = Math.atan2(baseP[1], baseP[0]);
     const scaled = r < 0.001 ? minCenterR : Math.max(minCenterR, Math.min(Math.min(maxCenterR, innerMaxSD), r * 1.46));
     let cx = Math.round(Math.cos(ang) * scaled * 10) / 10;
     let cz = Math.round(Math.sin(ang) * scaled * 10) / 10;
-    if (isRoadOrFountainBelt(cx, cz) || shapeDist(cx, cz) > innerMaxSD) {
-      for (const rad of [29, 36, 42, 24]) {
-        let fixed = false;
-        for (let s = 1; s <= 16; s++) {
-          const a = ang + (s % 2 === 0 ? 1 : -1) * Math.ceil(s / 2) * (Math.PI / 8);
-          const tx = Math.round(Math.cos(a) * rad * 10) / 10;
-          const tz = Math.round(Math.sin(a) * rad * 10) / 10;
-          if (!isRoadOrFountainBelt(tx, tz) && shapeDist(tx, tz) <= innerMaxSD && Math.hypot(tx, tz) >= minCenterR) {
+    const spotExt: FootprintExtent = { negX: margin, posX: margin, negZ: margin, posZ: margin };
+    const isPointValid = (tx: number, tz: number) =>
+      shapeDist(tx, tz) <= innerMaxSD &&
+      Math.hypot(tx, tz) >= minCenterR &&
+      isFootprintClearOfRoads(tx, tz, spotExt) &&
+      !placedBoxes.some(
+        (b) => tx + margin > b.minX && tx - margin < b.maxX && tz + margin > b.minZ && tz - margin < b.maxZ,
+      );
+    if (!isPointValid(cx, cz)) {
+      let fixed = false;
+      for (const rad of [29, 36, 42, 24, 48, 32]) {
+        for (let s = 0; s <= 32; s++) {
+          const a = ang + (s % 2 === 0 ? 1 : -1) * Math.ceil(s / 2) * (Math.PI / 16);
+          const [tx, tz] = getCoastalPoint(islandShape, rad, a, 0);
+          if (isPointValid(tx, tz)) {
             cx = tx;
             cz = tz;
             fixed = true;
@@ -11261,74 +11504,164 @@ export function buildIslandWorld(
         }
         if (fixed) break;
       }
+      if (!fixed) {
+        const scanLim = innerMaxSD - 2;
+        for (let gx = -scanLim; gx <= scanLim && !fixed; gx += 3) {
+          for (let gz = -scanLim; gz <= scanLim && !fixed; gz += 3) {
+            if (isPointValid(gx, gz)) {
+              cx = gx;
+              cz = gz;
+              fixed = true;
+            }
+          }
+        }
+      }
     }
     return [cx, cz];
   };
 
-  const pushOutsideRoad = (p: [number, number], minCenterR: number, maxCenterR: number): [number, number] => {
+  const placeOuterBuilding = (
+    p: [number, number],
+    ext: FootprintExtent,
+    minSD: number,
+    maxSD: number,
+    clearance = 1.8,
+  ): [number, number] => {
     const baseP = islandIdx > 0 && !isEng ? rotateByIsland(p, 0.35) : p;
     const ang0 = Math.atan2(baseP[1], baseP[0]);
-    const targetSD = Math.max(minCenterR, Math.min(maxCenterR, Math.hypot(baseP[0], baseP[1]) * 1.42));
-    for (let s = 0; s < 16; s++) {
-      const a = ang0 + (s % 2 === 0 ? 1 : -1) * Math.ceil(s / 2) * 0.22;
-      const [tx, tz] = getCoastalPoint(islandShape, targetSD, a, 0);
-      if (!isRoadOrFountainBelt(tx, tz) && placedInteriorCenters.every(([px, pz]) => Math.hypot(tx - px, tz - pz) >= 12)) {
-        return [Math.round(tx * 10) / 10, Math.round(tz * 10) / 10];
+    const startSD = Math.max(minSD, Math.min(maxSD, Math.hypot(baseP[0], baseP[1]) * 1.42));
+    const rings = [startSD, (minSD + maxSD) / 2, minSD + 2, maxSD - 2, maxSD, minSD];
+    for (const sd of rings) {
+      for (let s = 0; s < 48; s++) {
+        const a = ang0 + (s % 2 === 0 ? 1 : -1) * Math.ceil(s / 2) * ((Math.PI * 2) / 48);
+        const [tx, tz] = getCoastalPoint(islandShape, sd, a, 0);
+        if (isFootprintFree(tx, tz, ext, clearance)) {
+          registerFootprint(tx, tz, ext);
+          placedInteriorCenters.push([tx, tz]);
+          return [tx, tz];
+        }
       }
     }
-    return getCoastalPoint(islandShape, targetSD, ang0 + 0.35, 0);
+    // Fine grid fallback in outer park
+    for (let gx = -maxSD; gx <= maxSD; gx += 3) {
+      for (let gz = -maxSD; gz <= maxSD; gz += 3) {
+        const sd = shapeDist(gx, gz);
+        if (sd < minSD || sd > maxSD) continue;
+        if (isFootprintFree(gx, gz, ext, 1.0)) {
+          registerFootprint(gx, gz, ext);
+          placedInteriorCenters.push([gx, gz]);
+          return [gx, gz];
+        }
+      }
+    }
+    const [fx, fz] = getCoastalPoint(islandShape, (minSD + maxSD) / 2, ang0 + 0.35, 0);
+    registerFootprint(fx, fz, ext);
+    return [fx, fz];
   };
 
   const scaleOuterPortal = (p: { x: number; z: number }): { x: number; z: number } => {
     const rot = islandIdx > 0 ? rotateByIsland([p.x, p.z], 0.2) : [p.x, p.z];
-    let ang = Math.atan2(rot[1], rot[0]);
+    const ang = Math.atan2(rot[1], rot[0]);
     const targetSD = islandShape === 'diamond' ? 84 : islandShape === 'square' ? 80 : 78;
-    for (let s = 0; s < 10; s++) {
-      const a = ang + s * 0.18;
-      const [tx, tz] = getCoastalPoint(islandShape, targetSD, a, 0);
-      if (!isRoadOrFountainBelt(tx, tz)) {
-        return { x: Math.round(tx), z: Math.round(tz) };
+    const ext: FootprintExtent = { negX: 2.5, posX: 2.5, negZ: 2.5, posZ: 2.5 };
+    for (const sd of [targetSD, targetSD + 5, targetSD - 3]) {
+      for (let s = 0; s < 36; s++) {
+        const a = ang + (s % 2 === 0 ? 1 : -1) * Math.ceil(s / 2) * ((Math.PI * 2) / 36);
+        const [tx, tz] = getCoastalPoint(islandShape, sd, a, 0);
+        if (isFootprintFree(tx, tz, ext, 1.5)) {
+          const rx = Math.round(tx);
+          const rz = Math.round(tz);
+          registerFootprint(rx, rz, ext);
+          return { x: rx, z: rz };
+        }
       }
     }
     const [fx, fz] = getCoastalPoint(islandShape, targetSD, ang + 0.35, 0);
+    registerFootprint(Math.round(fx), Math.round(fz), ext);
     return { x: Math.round(fx), z: Math.round(fz) };
   };
 
-  const safeHabitPos = scaleInteriorPoint(layout.habitPos, 22.0, 50.5, 9.0);
-  const safeMathPos = scaleInteriorPoint(layout.mathPos, 22.0, 50.5, 9.0);
-  const safeClockPos = scaleInteriorPoint(layout.clockPos, 22.0, 50.0, 8.8);
-  const safeTower5Pos = scaleInteriorPoint(layout.tower5Pos, 23.0, 49.0, 10.2);
-  const safeTrashBinPos = scaleInteriorPoint(layout.trashBinPos, 21.0, 51.0, 8.2);
-  const safeCivic: CivicPlacementConfig = {
-    ...layout.civic,
-    hospitalPos: scaleInteriorPoint(layout.civic.hospitalPos, 23.0, 49.5, 10.2),
-    libraryPos: scaleInteriorPoint(layout.civic.libraryPos, 23.0, 49.5, 10.2),
-    policePos: scaleInteriorPoint(layout.civic.policePos, 22.0, 50.5, 9.2),
-    firePos: scaleInteriorPoint(layout.civic.firePos, 23.0, 49.5, 10.0),
-    groundCoins: layout.civic.groundCoins.map(([gx, gz]) => pullInsideRoad([gx, gz], 51.5, 20.5)),
-  };
-  const safeTallBuildingPos = pushOutsideRoad(layout.tallBuildingPos, 78.5, islandShape === 'diamond' ? 92 : 84.5);
-  const safeMazePos = pushOutsideRoad(layout.mazePos, 82.0, islandShape === 'diamond' ? 96 : 87.5);
-  const safeTuanGuruPos = pushOutsideRoad(layout.tuanGuruPos, 75.5, islandShape === 'diamond' ? 88 : 82.0);
-  const safeBackPortal = layout.backPortal ? scaleOuterPortal(layout.backPortal) : undefined;
-  const safeNextPortal = layout.nextPortal ? scaleOuterPortal(layout.nextPortal) : undefined;
   const smileCentralPortals: [number, number][] = [
     [-78, 0],
     [78, -8],
     [0, -78],
     [0, 78],
   ];
+  if (islandSlug === 'smile-central') {
+    for (const [px, pz] of smileCentralPortals) {
+      registerFootprint(px, pz, { negX: 2.6, posX: 2.6, negZ: 2.6, posZ: 2.6 });
+    }
+    registerFootprint(-10.5, -24.0, { negX: 2.6, posX: 2.6, negZ: 1.5, posZ: 1.5 });
+  }
+  const safeBackPortal = layout.backPortal ? scaleOuterPortal(layout.backPortal) : undefined;
+  const safeNextPortal = layout.nextPortal ? scaleOuterPortal(layout.nextPortal) : undefined;
+
+  // Exact per-building footprints (including staircases, awnings, flags, pads)
+  const EXT = {
+    habit: { negX: 2.0, posX: 2.0, negZ: 1.6, posZ: 1.6 },
+    math: { negX: 2.2, posX: 2.2, negZ: 2.2, posZ: 2.2 },
+    clock: { negX: 2.2, posX: 2.2, negZ: 2.2, posZ: 2.2 },
+    trashBin: { negX: 2.3, posX: 2.3, negZ: 1.2, posZ: 1.2 },
+    tower5: { negX: 6.2, posX: 5.0, negZ: 3.2, posZ: 4.6 },
+    hospital: { negX: 4.1, posX: 6.1, negZ: 3.4, posZ: 3.4 },
+    library: { negX: 6.1, posX: 4.1, negZ: 3.4, posZ: 3.4 },
+    police: { negX: 2.6, posX: 2.6, negZ: 2.2, posZ: 2.2 },
+    fire: { negX: 2.8, posX: 4.8, negZ: 2.4, posZ: 2.4 },
+    tallBuilding: { negX: 6.4, posX: 6.4, negZ: 6.8, posZ: 6.4 },
+    educationOffice: { negX: 6.6, posX: 6.6, negZ: 6.6, posZ: 6.6 },
+    maze: { negX: 8.0, posX: 8.0, negZ: 8.0, posZ: 8.0 },
+    tuanGuru: { negX: 2.5, posX: 2.5, negZ: 2.5, posZ: 2.5 },
+    house: { negX: 3.75, posX: 3.75, negZ: 3.3, posZ: 3.3 },
+    alunAlun: { negX: 6.2, posX: 6.2, negZ: 6.2, posZ: 6.2 },
+    grove: { negX: 4.0, posX: 4.0, negZ: 4.0, posZ: 4.0 },
+    market: { negX: 2.3, posX: 2.3, negZ: 1.9, posZ: 1.9 },
+    engVillage: { negX: 5.3, posX: 5.3, negZ: 5.3, posZ: 5.3 },
+    kite: { negX: 3.0, posX: 3.0, negZ: 3.0, posZ: 3.0 },
+    marble: { negX: 2.8, posX: 2.8, negZ: 2.8, posZ: 2.8 },
+    uks: { negX: 2.7, posX: 2.7, negZ: 2.2, posZ: 3.0 },
+    pmr: { negX: 2.7, posX: 2.7, negZ: 2.2, posZ: 3.0 },
+    pramuka: { negX: 3.0, posX: 3.7, negZ: 3.0, posZ: 3.0 },
+    lighthouse: { negX: 4.9, posX: 4.9, negZ: 4.9, posZ: 4.9 },
+    pier: { negX: 3.6, posX: 3.6, negZ: 3.6, posZ: 3.6 },
+  };
+
+  // Place core interior buildings first so tour/quest stations remain inside the town ring
+  const safeHabitPos = placeInteriorBuilding(layout.habitPos, EXT.habit, false, 1.4);
+  const safeMathPos = placeInteriorBuilding(layout.mathPos, EXT.math, false, 1.4);
+  const safeClockPos = placeInteriorBuilding(layout.clockPos, EXT.clock, false, 1.4);
+  const safeTrashBinPos = placeInteriorBuilding(layout.trashBinPos, EXT.trashBin, false, 1.2);
+  const safeCivic: CivicPlacementConfig = {
+    ...layout.civic,
+    hospitalPos: placeInteriorBuilding(layout.civic.hospitalPos, EXT.hospital, false, 1.6),
+    libraryPos: placeInteriorBuilding(layout.civic.libraryPos, EXT.library, false, 1.6),
+    policePos: placeInteriorBuilding(layout.civic.policePos, EXT.police, false, 1.4),
+    firePos: placeInteriorBuilding(layout.civic.firePos, EXT.fire, false, 1.5),
+    groundCoins: layout.civic.groundCoins.map(([gx, gz]) => pullInsideRoad([gx, gz], 51.5, 20.5)),
+  };
+
+  const outerMinSD = islandShape === 'diamond' ? 84.0 : islandShape === 'square' ? 76.0 : 78.0;
+  const outerMaxSD = islandShape === 'diamond' ? 100.0 : islandShape === 'square' ? 91.0 : 95.0;
+  const safeTallBuildingPos = placeOuterBuilding(layout.tallBuildingPos, EXT.tallBuilding, outerMinSD, outerMaxSD, 2.2);
+  const safeMazePos = placeOuterBuilding(layout.mazePos, EXT.maze, outerMinSD + 2, outerMaxSD, 2.2);
+  const safeTuanGuruPos = placeOuterBuilding(
+    layout.tuanGuruPos,
+    EXT.tuanGuru,
+    islandShape === 'diamond' ? 78.0 : 73.5,
+    outerMaxSD - 2,
+    2.0,
+  );
 
   hotspots.push(
-    buildHabitBooth(scene, islandSlug, safeHabitPos[0], safeHabitPos[1], shadowGenerator, animatedMeshes),
+    buildHabitBooth(scene, islandSlug, safeHabitPos[0], safeHabitPos[1], shadowGenerator, animatedMeshes, platforms),
   );
   hotspots.push(
-    buildMathChallengeBooth(scene, islandSlug, safeMathPos[0], safeMathPos[1], shadowGenerator, animatedMeshes),
+    buildMathChallengeBooth(scene, islandSlug, safeMathPos[0], safeMathPos[1], shadowGenerator, animatedMeshes, platforms),
   );
-  const clockTower = buildIslandClockTower(scene, safeClockPos[0], safeClockPos[1], shadowGenerator, isEng);
+  const clockTower = buildIslandClockTower(scene, safeClockPos[0], safeClockPos[1], shadowGenerator, isEng, platforms);
   hotspots.push(clockTower.hotspot);
 
-  // 5-Story Jump Tower + Climbable Civic Buildings (distinct per island, well clear of road grid)
+  // Place Tower5 & remaining interior/park buildings after core town buildings
+  const safeTower5Pos = placeInteriorBuilding(layout.tower5Pos, EXT.tower5, true, 1.6);
   buildFiveStoryJumpTower(
     scene,
     islandSlug,
@@ -11384,12 +11717,12 @@ export function buildIslandWorld(
     stageNpcPos,
   ];
   if (isEng) {
-    existingAvoidPoints.push([0, -18.5], [-8.5, -21.0], [8.5, -21.0], [-9.5, -28.0], [9.5, -28.0]);
+    existingAvoidPoints.push([0, -21.0], [-8.5, -23.5], [8.5, -23.5], [-9.5, -30.5], [9.5, -30.5]);
   }
   if (safeBackPortal) existingAvoidPoints.push([safeBackPortal.x, safeBackPortal.z]);
   if (safeNextPortal) existingAvoidPoints.push([safeNextPortal.x, safeNextPortal.z]);
   if (islandSlug === 'smile-central') {
-    existingAvoidPoints.push(...smileCentralPortals, [-10.5, -21.0]);
+    existingAvoidPoints.push(...smileCentralPortals, [-10.5, -24.0]);
   }
 
   const pickClearSpot = (
@@ -11397,77 +11730,81 @@ export function buildIslandWorld(
     minDist: number,
     maxRadiusFromCenter?: number,
     minRadiusFromCenter = 0,
+    ext: FootprintExtent = { negX: 3.0, posX: 3.0, negZ: 3.0, posZ: 3.0 },
+    allowCoast = false,
   ): [number, number] => {
     const rotatedCandidates = rotateArrayByIndex(candidates, islandIdx);
+    const clearance = Math.max(1.2, minDist * 0.14);
     for (const [cx, cz] of rotatedCandidates) {
       const sd = shapeDist(cx, cz);
       const cr = Math.hypot(cx, cz);
-      if (maxRadiusFromCenter !== undefined && sd > Math.max(maxRadiusFromCenter, innerMaxSD)) {
+      if (maxRadiusFromCenter !== undefined && !allowCoast) {
         if (minRadiusFromCenter >= 70 ? sd > maxRadiusFromCenter + 8 : sd > innerMaxSD) continue;
       }
       if (cr < minRadiusFromCenter && sd < minRadiusFromCenter) continue;
-      if (isRoadOrFountainBelt(cx, cz)) continue;
-      const ok = existingAvoidPoints.every(([ax, az]) => Math.hypot(cx - ax, cz - az) >= minDist);
-      if (ok) {
+      if (
+        isFootprintFree(cx, cz, ext, clearance, allowCoast) &&
+        existingAvoidPoints.every(([ax, az]) => Math.hypot(cx - ax, cz - az) >= minDist * 0.72)
+      ) {
+        registerFootprint(cx, cz, ext);
         existingAvoidPoints.push([cx, cz]);
         return [cx, cz];
       }
     }
-    if (maxRadiusFromCenter !== undefined) {
-      const rings =
-        minRadiusFromCenter >= 70
-          ? [islandShape === 'diamond' ? 86 : 80, islandShape === 'diamond' ? 92 : 84, 77, 89]
-          : [26, 33, 40, 46, 22];
-      for (const rad of rings) {
-        if (rad < minRadiusFromCenter) continue;
-        for (let i = 0; i < 28; i++) {
-          const ang = ((i + islandIdx * 3) / 28) * Math.PI * 2 + 0.17;
-          const [cx, cz] = getCoastalPoint(islandShape, rad, ang, 0);
-          if (isRoadOrFountainBelt(cx, cz)) continue;
-          const ok = existingAvoidPoints.every(
-            ([ax, az]) => Math.hypot(cx - ax, cz - az) >= Math.max(7.0, minDist - 1.4),
-          );
-          if (ok) {
-            existingAvoidPoints.push([cx, cz]);
-            return [cx, cz];
-          }
+    if (allowCoast) {
+      const coastRad = maxRadiusFromCenter ?? islandRadius - 5.0;
+      for (let i = 0; i < 48; i++) {
+        const ang = ((i + islandIdx * 5) / 48) * Math.PI * 2 + 0.19;
+        const [cx, cz] = getCoastalPoint(islandShape, coastRad, ang, 0);
+        if (
+          isFootprintFree(cx, cz, ext, 1.5, true) &&
+          existingAvoidPoints.every(([ax, az]) => Math.hypot(cx - ax, cz - az) >= Math.max(10.0, minDist * 0.65))
+        ) {
+          registerFootprint(cx, cz, ext);
+          existingAvoidPoints.push([cx, cz]);
+          return [cx, cz];
         }
       }
     }
-    const fallback = rotatedCandidates[0];
-    existingAvoidPoints.push(fallback);
-    return fallback;
+    if (minRadiusFromCenter >= 70) {
+      return placeOuterBuilding(rotatedCandidates[0], ext, minRadiusFromCenter, maxRadiusFromCenter ?? outerMaxSD, 1.6);
+    }
+    return placeInteriorBuilding(rotatedCandidates[0], ext, true, clearance);
   };
 
   const shoreAngles = [0.65, 1.35, 2.05, 2.75, 3.65, 4.35, 5.05, 5.75];
   const shoreCandidates: [number, number][] = shoreAngles.map((a) =>
     getCoastalPoint(islandShape, islandRadius - 4.0, a, 0),
   );
-  const fishingPos = pickClearSpot(shoreCandidates, 16);
+  const fishingPos = pickClearSpot(shoreCandidates, 16, islandRadius - 4.0, islandRadius - 10, EXT.pier, true);
   const boatRacePos = pickClearSpot(
     shoreCandidates.filter(([sx, sz]) => Math.hypot(sx - fishingPos[0], sz - fishingPos[1]) > 38),
     16,
+    islandRadius - 4.0,
+    islandRadius - 10,
+    EXT.pier,
+    true,
   );
   const lighthouseAngles = [0.42, 1.12, 1.92, 2.85, 4.12, 5.25];
   const lighthouseCandidates: [number, number][] = lighthouseAngles.map((a) =>
-    getCoastalPoint(islandShape, islandRadius - 6.2, a, 0),
+    getCoastalPoint(islandShape, islandRadius - 6.8, a, 0),
   );
-  const lighthousePos = pickClearSpot(lighthouseCandidates, 16);
-  const educationOfficePos = pickClearSpot(
-    [
-      [58, -56],
-      [-58, 56],
-      [58, 56],
-      [-58, -56],
-      [79, 26],
-      [-79, -26],
-      [26, -79],
-      [-26, 79],
-    ],
-    16.5,
-    86.0,
-    75.5,
+  const lighthousePos = pickClearSpot(
+    lighthouseCandidates,
+    16,
+    islandRadius - 6.8,
+    islandRadius - 12,
+    EXT.lighthouse,
+    true,
   );
+  const educationOfficePos = placeOuterBuilding(
+    [79, 26],
+    EXT.educationOffice,
+    outerMinSD,
+    outerMaxSD,
+    2.2,
+  );
+  existingAvoidPoints.push(educationOfficePos);
   buildEducationOfficeBuilding(
     scene,
     islandSlug,
@@ -11522,21 +11859,8 @@ export function buildIslandWorld(
     customAnimators,
     islandShape,
   );
-  const alunAlunPos = pickClearSpot(
-    [
-      [0, 26],
-      [-22, 16],
-      [22, 16],
-      [-20, -18],
-      [20, -18],
-      [28, 0],
-      [-28, 0],
-      [18, 28],
-    ],
-    11.0,
-    49.0,
-    20.5,
-  );
+  const alunAlunPos = placeInteriorBuilding([24, 24], EXT.alunAlun, true, 1.6);
+  existingAvoidPoints.push(alunAlunPos);
   buildAlunAlunPark(
     scene,
     islandSlug,
@@ -11548,144 +11872,29 @@ export function buildIslandWorld(
     isEng,
   );
   // 3 Dense Shady Tree Groves with NPCs sitting, relaxing & reading books
-  const grovePos1 = pickClearSpot(
-    [
-      [-24, 30],
-      [24, -30],
-      [-34, -15],
-      [34, 15],
-      [19, 34],
-      [-19, -34],
-    ],
-    9.0,
-    51.0,
-    20.5,
+  const grovePos1 = placeInteriorBuilding([-24, 30], EXT.grove, true, 1.4);
+  const grovePos2 = placeInteriorBuilding([25, -31], EXT.grove, true, 1.4);
+  const grovePos3 = placeOuterBuilding(
+    [-55, 62],
+    EXT.grove,
+    islandShape === 'diamond' ? 78.0 : 74.0,
+    outerMaxSD,
+    1.8,
   );
-  const grovePos2 = pickClearSpot(
-    [
-      [25, -31],
-      [-25, -31],
-      [35, -16],
-      [-35, 16],
-      [16, -36],
-      [-16, 36],
-    ],
-    9.0,
-    51.0,
-    20.5,
-  );
-  const grovePos3 = pickClearSpot(
-    [
-      [-55, 62],
-      [55, 62],
-      [-62, -55],
-      [62, -55],
-      [0, 82],
-      [-80, 22],
-    ],
-    12.0,
-    90.0,
-    75.0,
-  );
+  existingAvoidPoints.push(grovePos1, grovePos2, grovePos3);
   const shadyGroves: [number, number][] = [grovePos1, grovePos2, grovePos3];
   shadyGroves.forEach(([gx, gz], gIdx) => {
     buildShadyReadingGrove(scene, islandSlug, gIdx, gx, gz, platforms, shadowGenerator, customAnimators, isEng);
   });
-  const marketPos = pickClearSpot(
-    [
-      [0, 22],
-      [-22, 22],
-      [22, 22],
-      [0, 32],
-      [-24, -22],
-      [24, 19],
-    ],
-    9.5,
-    50.5,
-    20.5,
-  );
-  const englishVillagePos = pickClearSpot(
-    [
-      [-20, 27],
-      [21, 25],
-      [-23, -27],
-      [23, -27],
-      [0, 34],
-      [32, 0],
-      [-32, 0],
-    ],
-    9.8,
-    50.0,
-    20.5,
-  );
-  const kitePos = pickClearSpot(
-    [
-      [27, 19],
-      [-27, 19],
-      [27, -21],
-      [-27, -21],
-      [14, -39],
-      [36, 0],
-    ],
-    9.0,
-    50.5,
-    20.5,
-  );
-  const marblePos = pickClearSpot(
-    [
-      [-28, -19],
-      [28, -19],
-      [-28, 21],
-      [28, 21],
-      [0, 38],
-      [-36, 0],
-    ],
-    9.0,
-    50.5,
-    20.5,
-  );
-  const uksPos = pickClearSpot(
-    [
-      [32, 26],
-      [-32, -19],
-      [17, 39],
-      [-17, -39],
-      [38, 14],
-      [-38, 18],
-      [13, -34],
-    ],
-    9.0,
-    50.5,
-    20.5,
-  );
-  const pmrPos = pickClearSpot(
-    [
-      [-32, 19],
-      [32, -26],
-      [-17, 39],
-      [17, -39],
-      [-38, -18],
-      [38, -14],
-      [-13, 34],
-    ],
-    9.0,
-    50.5,
-    20.5,
-  );
-  const pramukaPos = pickClearSpot(
-    [
-      [30, -30],
-      [-30, 30],
-      [36, 23],
-      [-36, -23],
-      [-12, -41],
-      [41, 7],
-      [-41, -7],
-    ],
-    9.0,
-    50.5,
-    20.5,
-  );
+  // Keep Tuan Guru tour buildings inside town ring when possible; allow outer fallback only on ultra-tight layouts
+  const marketPos = placeInteriorBuilding([-22, 22], EXT.market, false, 1.3);
+  const englishVillagePos = placeInteriorBuilding([21, 25], EXT.engVillage, false, 1.5);
+  const uksPos = placeInteriorBuilding([32, 26], EXT.uks, false, 1.3);
+  const pmrPos = placeInteriorBuilding([-32, 19], EXT.pmr, false, 1.3);
+  const pramukaPos = placeInteriorBuilding([30, -30], EXT.pramuka, false, 1.3);
+  const kitePos = placeInteriorBuilding([27, 19], EXT.kite, true, 1.3);
+  const marblePos = placeInteriorBuilding([-28, -19], EXT.marble, true, 1.3);
+  existingAvoidPoints.push(marketPos, englishVillagePos, uksPos, pmrPos, pramukaPos, kitePos, marblePos);
 
   hotspots.push(
     buildFishingPier(
@@ -11715,7 +11924,7 @@ export function buildIslandWorld(
       getShoreOutwardAngle(islandShape, boatRacePos[0], boatRacePos[1]),
     ),
   );
-  hotspots.push(buildSmartMarketStall(scene, islandSlug, marketPos[0], marketPos[1], shadowGenerator, animatedMeshes));
+  hotspots.push(buildSmartMarketStall(scene, islandSlug, marketPos[0], marketPos[1], shadowGenerator, animatedMeshes, platforms));
   hotspots.push(
     buildEnglishVillageZone(
       scene,
@@ -11725,6 +11934,7 @@ export function buildIslandWorld(
       shadowGenerator,
       npcRigs,
       animatedMeshes,
+      platforms,
     ),
   );
   hotspots.push(buildKiteFieldZone(scene, islandSlug, kitePos[0], kitePos[1], shadowGenerator, customAnimators));
@@ -11736,84 +11946,13 @@ export function buildIslandWorld(
   );
 
   // 6 Walk-In Enterable Houses across every island (Personal Study House + 5 Neighborhood Private Homes)
-  const studyHousePos = pickClearSpot(
-    [
-      [25, -22],
-      [-25, 22],
-      [31, 18],
-      [-31, -18],
-      [18, -33],
-      [-18, 33],
-    ],
-    10.8,
-    51.0,
-    21.0,
-  );
-  const houseReadPos = pickClearSpot(
-    [
-      [-35, 16],
-      [35, -16],
-      [-26, -31],
-      [26, 31],
-      [39, 8],
-      [-39, -8],
-    ],
-    10.5,
-    51.5,
-    21.5,
-  );
-  const houseArtPos = pickClearSpot(
-    [
-      [20, 35],
-      [-20, -35],
-      [36, -24],
-      [-36, 24],
-      [14, 42],
-      [-14, -42],
-    ],
-    10.5,
-    51.5,
-    21.5,
-  );
-  const houseCoastPos = pickClearSpot(
-    [
-      [76, 20],
-      [-76, -20],
-      [20, 76],
-      [-20, -76],
-      [78, -22],
-      [-78, 22],
-    ],
-    13.5,
-    88.0,
-    75.0,
-  );
-  const housePriv1Pos = pickClearSpot(
-    [
-      [-22, -26],
-      [22, 26],
-      [-32, 26],
-      [32, -26],
-      [15, -36],
-      [-15, 36],
-    ],
-    10.5,
-    51.5,
-    21.0,
-  );
-  const housePriv2Pos = pickClearSpot(
-    [
-      [-76, 24],
-      [76, -24],
-      [-26, 76],
-      [26, -76],
-      [54, 54],
-      [-54, -54],
-    ],
-    13.5,
-    88.0,
-    75.0,
-  );
+  const studyHousePos = placeInteriorBuilding([25, -22], EXT.house, true, 1.5);
+  const houseReadPos = placeInteriorBuilding([-35, 16], EXT.house, true, 1.5);
+  const houseArtPos = placeInteriorBuilding([20, 35], EXT.house, true, 1.5);
+  const houseCoastPos = placeOuterBuilding([76, 20], EXT.house, outerMinSD - 3, outerMaxSD, 1.8);
+  const housePriv1Pos = placeInteriorBuilding([-22, -26], EXT.house, true, 1.5);
+  const housePriv2Pos = placeOuterBuilding([-76, 24], EXT.house, outerMinSD - 3, outerMaxSD, 1.8);
+  existingAvoidPoints.push(studyHousePos, houseReadPos, houseArtPos, houseCoastPos, housePriv1Pos, housePriv2Pos);
 
   buildEnterableHouse(
     scene,
@@ -11940,10 +12079,10 @@ export function buildIslandWorld(
 
   // Eco Cleanup Challenge: 5 scattered trash pickups + 1 sorted trash bin station
   hotspots.push(
-    buildTrashBinStation(scene, islandSlug, safeTrashBinPos[0], safeTrashBinPos[1], shadowGenerator),
+    buildTrashBinStation(scene, islandSlug, safeTrashBinPos[0], safeTrashBinPos[1], shadowGenerator, platforms),
   );
   layout.trashItems.forEach(([tx, tz, tLabel, tCat], idx) => {
-    const [stx, stz] = pullInsideRoad([tx, tz], 51.5, 19.5);
+    const [stx, stz] = pullInsideRoad([tx, tz], 51.5, 19.5, 1.35);
     hotspots.push(
       buildTrashPickup(
         scene,
@@ -11962,24 +12101,24 @@ export function buildIslandWorld(
   const carShapeVariants: ('sedan' | 'suv' | 'sport' | 'cyber')[] = ['sedan', 'suv', 'sport', 'cyber'];
   const islandCarShape = carShapeVariants[islandIdx % carShapeVariants.length];
   const resolvedVehicleSpots: { x: number; z: number }[] = [];
+  const vehExt: FootprintExtent = { negX: 2.1, posX: 2.1, negZ: 2.4, posZ: 2.4 };
   layout.vehicles.forEach((spot, vIdx) => {
-    // Place parked starting vehicles cleanly inside the expanded town ring clear of roads & buildings
-    let [vx, vz] = pullInsideRoad([spot.x, spot.z], 53.5, 20.5);
+    // Place parked starting vehicles cleanly inside the town ring strictly clear of roads & all building boxes
+    let [vx, vz] = pullInsideRoad([spot.x, spot.z], 53.5, 20.5, 2.3);
     const conflict =
-      isRoadOrFountainBelt(vx, vz) ||
-      existingAvoidPoints.some(([ax, az]) => Math.hypot(vx - ax, vz - az) < 5.2);
+      !isFootprintFree(vx, vz, vehExt, 1.0) ||
+      existingAvoidPoints.some(([ax, az]) => Math.hypot(vx - ax, vz - az) < 5.0);
     if (conflict) {
-      for (const rad of [46.0, 39.0, 32.0, 25.0]) {
-        let foundAlt = false;
-        const baseAng = Math.atan2(vz, vx);
-        for (let step = 1; step <= 24; step++) {
-          const ang = baseAng + (step % 2 === 0 ? 1 : -1) * Math.ceil(step / 2) * (Math.PI / 12);
-          const cx = Math.round(Math.cos(ang) * rad * 10) / 10;
-          const cz = Math.round(Math.sin(ang) * rad * 10) / 10;
+      let foundAlt = false;
+      const baseAng = Math.atan2(vz, vx);
+      for (const rad of [44.0, 36.0, 28.0, 50.0, 23.0]) {
+        for (let step = 0; step <= 36; step++) {
+          const ang = baseAng + (step % 2 === 0 ? 1 : -1) * Math.ceil(step / 2) * (Math.PI / 18);
+          const [cx, cz] = getCoastalPoint(islandShape, rad, ang, 0);
           if (
-            !isRoadOrFountainBelt(cx, cz) &&
             shapeDist(cx, cz) <= innerMaxSD &&
-            existingAvoidPoints.every(([ax, az]) => Math.hypot(cx - ax, cz - az) >= 5.2)
+            isFootprintFree(cx, cz, vehExt, 1.0) &&
+            existingAvoidPoints.every(([ax, az]) => Math.hypot(cx - ax, cz - az) >= 5.0)
           ) {
             vx = cx;
             vz = cz;
@@ -11989,7 +12128,25 @@ export function buildIslandWorld(
         }
         if (foundAlt) break;
       }
+      if (!foundAlt) {
+        const scanLim = innerMaxSD - 2.5;
+        for (let gx = -scanLim; gx <= scanLim && !foundAlt; gx += 3) {
+          for (let gz = -scanLim; gz <= scanLim && !foundAlt; gz += 3) {
+            if (
+              shapeDist(gx, gz) <= innerMaxSD &&
+              Math.hypot(gx, gz) >= 19.5 &&
+              isFootprintFree(gx, gz, vehExt, 0.8) &&
+              existingAvoidPoints.every(([ax, az]) => Math.hypot(gx - ax, gz - az) >= 4.5)
+            ) {
+              vx = gx;
+              vz = gz;
+              foundAlt = true;
+            }
+          }
+        }
+      }
     }
+    registerFootprint(vx, vz, vehExt);
     existingAvoidPoints.push([vx, vz]);
     resolvedVehicleSpots.push({ x: vx, z: vz });
 
@@ -12329,12 +12486,12 @@ export function buildIslandWorld(
 
   if (islandSlug === 'smile-central') {
     const plaza = MeshBuilder.CreateCylinder('plaza', { diameter: 22, height: 0.16, tessellation: 20 }, scene);
-    plaza.position = new Vector3(0, 0.04, -25.0);
+    plaza.position = new Vector3(0, 0.04, -27.5);
     plaza.material = mat(scene, 'plazaMat', '#F8FAFC');
     plaza.receiveShadows = true;
 
     const pavFloor = MeshBuilder.CreateBox('pavFloor', { width: 11, height: 0.45, depth: 11 }, scene);
-    pavFloor.position = new Vector3(0, 0.22, -27.5);
+    pavFloor.position = new Vector3(0, 0.22, -30.5);
     pavFloor.material = mat(scene, 'pavFloorMat', '#FFFFFF');
     pavFloor.receiveShadows = true;
 
@@ -12343,7 +12500,7 @@ export function buildIslandWorld(
       { diameterTop: 0.4, diameterBottom: 14, height: 3.4, tessellation: 4 },
       scene,
     );
-    roof.position = new Vector3(0, 5.8, -27.5);
+    roof.position = new Vector3(0, 5.8, -30.5);
     roof.rotation.y = Math.PI / 4;
     roof.material = mat(scene, 'pavRoofMat', '#1D4ED8');
     shadowGenerator.addShadowCaster(roof);
@@ -12351,10 +12508,10 @@ export function buildIslandWorld(
     const pavPilMat = mat(scene, 'pavPilMat', '#F1F5F9');
     const pavCapMat = mat(scene, 'pavCapMat', '#FACC15');
     for (const [px, pz] of [
-      [-4.35, -31.85],
-      [4.35, -31.85],
-      [-4.35, -23.15],
-      [4.35, -23.15],
+      [-4.35, -34.85],
+      [4.35, -34.85],
+      [-4.35, -26.15],
+      [4.35, -26.15],
     ] as [number, number][]) {
       const pil = MeshBuilder.CreateCylinder(
         `pavPil_${px}_${pz}`,
@@ -12375,7 +12532,7 @@ export function buildIslandWorld(
     }
 
     const boardPost = MeshBuilder.CreateBox('boardPost', { width: 4.4, height: 2.8, depth: 0.3 }, scene);
-    boardPost.position = new Vector3(-10.5, 1.5, -21.0);
+    boardPost.position = new Vector3(-10.5, 1.5, -24.0);
     boardPost.rotation.y = 0.5;
     boardPost.material = mat(scene, 'boardMat', '#1E3A8A');
     shadowGenerator.addShadowCaster(boardPost);
@@ -12385,7 +12542,7 @@ export function buildIslandWorld(
       kind: 'board',
       label: 'Papan Informasi & Peta 8 Level',
       sublabel: 'Tekan [E] untuk melihat peta pulau, syarat misi & level',
-      position: new Vector3(-10.5, 0, -21.0),
+      position: new Vector3(-10.5, 0, -24.0),
       radius: 3.6,
     });
 
@@ -12405,7 +12562,7 @@ export function buildIslandWorld(
       'Pemandu Arka · Level 1',
       shadowGenerator,
     );
-    arkaRig.root.position = new Vector3(0, 0, -21.0);
+    arkaRig.root.position = new Vector3(0, 0, -24.0);
     npcRigs.push(arkaRig);
 
     hotspots.push({
@@ -12413,7 +12570,7 @@ export function buildIslandWorld(
       kind: 'npc',
       label: 'Pemandu Arka',
       sublabel: 'Tekan [E] untuk Misi Level 1: Orientasi & Anti-Bullying',
-      position: new Vector3(0, 0, -21.0),
+      position: new Vector3(0, 0, -24.0),
       radius: 3.5,
       questCode: 'SQ-CENTRAL-01',
     });
@@ -12572,7 +12729,8 @@ export function buildIslandWorld(
 
     const cfg = landmarkConfig[islandSlug] || landmarkConfig['literacy-island'];
 
-    const stage = MeshBuilder.CreateCylinder('stage', { diameter: 20, height: 0.45, tessellation: 16 }, scene);
+    const stageDiam = islandShape === 'diamond' ? 12 : 20;
+    const stage = MeshBuilder.CreateCylinder('stage', { diameter: stageDiam, height: 0.45, tessellation: 16 }, scene);
     stage.position = new Vector3(stagePos[0], 0.22, stagePos[1]);
     stage.material = mat(scene, 'stageMat', '#FFFFFF');
     stage.receiveShadows = true;
@@ -12585,6 +12743,7 @@ export function buildIslandWorld(
       animatedMeshes,
       monPos[0],
       monPos[1],
+      platforms,
     );
 
     if (isEng) {
@@ -12661,6 +12820,7 @@ export function buildIslandWorld(
     safeTuanGuruPos[1],
     shadowGenerator,
     animatedMeshes,
+    (tx, tz) => isRoadOrFountainBelt(tx, tz),
   );
   hotspots.push(tuanGuruHandle.hotspot);
 
@@ -12692,21 +12852,21 @@ export function buildIslandWorld(
     { x: educationOfficePos[0], z: educationOfficePos[1], rx: 7.0, rz: 6.4 },
     { x: safeMazePos[0], z: safeMazePos[1], rx: 8.4, rz: 8.4 },
     { x: marketPos[0], z: marketPos[1], rx: 2.6, rz: 2.2 },
-    { x: englishVillagePos[0], z: englishVillagePos[1], rx: 4.1, rz: 3.5 },
+    { x: englishVillagePos[0], z: englishVillagePos[1], rx: 5.2, rz: 5.2 },
     { x: kitePos[0], z: kitePos[1], rx: 3.0, rz: 3.0 },
     { x: marblePos[0], z: marblePos[1], rx: 2.8, rz: 2.8 },
-    { x: uksPos[0], z: uksPos[1], rx: 2.9, rz: 2.4 },
-    { x: pmrPos[0], z: pmrPos[1], rx: 2.9, rz: 2.4 },
-    { x: pramukaPos[0], z: pramukaPos[1], rx: 3.2, rz: 2.7 },
+    { x: uksPos[0], z: uksPos[1], rx: 2.9, rz: 3.0 },
+    { x: pmrPos[0], z: pmrPos[1], rx: 2.9, rz: 3.0 },
+    { x: pramukaPos[0], z: pramukaPos[1], rx: 3.6, rz: 3.0 },
     { x: fishingPos[0], z: fishingPos[1], rx: 3.6, rz: 3.6 },
     { x: boatRacePos[0], z: boatRacePos[1], rx: 3.6, rz: 3.6 },
-    { x: lighthousePos[0], z: lighthousePos[1], rx: 4.5, rz: 4.5 },
-    { x: alunAlunPos[0], z: alunAlunPos[1], rx: 5.8, rz: 5.8 },
+    { x: lighthousePos[0], z: lighthousePos[1], rx: 4.8, rz: 4.8 },
+    { x: alunAlunPos[0], z: alunAlunPos[1], rx: 6.1, rz: 6.1 },
     { x: 0, z: 0, rx: 5.6, rz: 5.6 },
     ...shadyGroves.map(([gx, gz]) => ({ x: gx, z: gz, rx: 4.1, rz: 4.1 })),
   ];
   if (islandSlug === 'smile-central') {
-    buildingObstacles.push({ x: 0, z: -27.5, rx: 6.2, rz: 6.2 }, { x: -10.5, z: -21.0, rx: 2.6, rz: 1.5 });
+    buildingObstacles.push({ x: 0, z: -30.5, rx: 6.2, rz: 6.2 }, { x: -10.5, z: -24.0, rx: 2.6, rz: 1.5 });
   } else if (islandSlug === 'harmony-island') {
     buildingObstacles.push({ x: stageNpcPos[0], z: stageNpcPos[1], rx: 2.2, rz: 2.2 });
   } else {
@@ -12716,11 +12876,11 @@ export function buildIslandWorld(
     );
     if (isEng) {
       buildingObstacles.push(
-        { x: 0, z: -18.5, rx: 4.2, rz: 1.2 },
-        { x: -8.5, z: -21.0, rx: 1.4, rz: 1.4 },
-        { x: 8.5, z: -21.0, rx: 1.4, rz: 1.4 },
-        { x: -9.5, z: -28.0, rx: 1.5, rz: 1.5 },
-        { x: 9.5, z: -28.0, rx: 1.5, rz: 1.5 },
+        { x: 0, z: -21.0, rx: 4.2, rz: 1.2 },
+        { x: -8.5, z: -23.5, rx: 1.4, rz: 1.4 },
+        { x: 8.5, z: -23.5, rx: 1.4, rz: 1.4 },
+        { x: -9.5, z: -30.5, rx: 1.5, rz: 1.5 },
+        { x: 9.5, z: -30.5, rx: 1.5, rz: 1.5 },
       );
     }
   }
@@ -13113,7 +13273,8 @@ export function buildIslandWorld(
   let prevX = eoDoorX;
   let prevZ = eoDoorZ;
   for (const tb of tourBuildings) {
-    const [vx, vz] = pickNearestClearPointAround(tb.pos[0], tb.pos[1], tb.standDist);
+    const isOuter = shapeDist(tb.pos[0], tb.pos[1]) > outerWalkThresh;
+    const [vx, vz] = pickNearestClearPointAround(tb.pos[0], tb.pos[1], tb.standDist, isOuter);
     addSafeTransition(prevX, prevZ, vx, vz);
     tuanGuruWaypoints.push({
       x: vx,
