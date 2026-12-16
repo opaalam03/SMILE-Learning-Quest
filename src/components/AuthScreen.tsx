@@ -2,8 +2,14 @@ import { useEffect, useState } from 'react';
 import { getRedirectResult, signInWithPopup, signInWithRedirect, type User as FirebaseUser } from 'firebase/auth';
 import { doc, getDoc, Timestamp } from 'firebase/firestore';
 import { ArrowLeft, CheckCircle2, Copy, ExternalLink, Eye, EyeOff, HelpCircle, KeyRound, Shield, UserCheck } from 'lucide-react';
-import { apiFetch, setAuthToken } from '../lib/api';
+import { apiFetch, isApiUnavailableError, setAuthToken } from '../lib/api';
 import { auth, db, FIREBASE_PROJECT_ID, googleAuthProvider } from '../lib/firebase';
+import {
+  loginLocalAccount,
+  lookupLocalAccountRecovery,
+  registerLocalAccount,
+  resetLocalAccountPassword,
+} from '../lib/localAuthFallback';
 import { isRevokedLegacyTappiTimestamp, isTappiLegacyRevokedAccount } from '../lib/qris';
 import type { ClassInfo, SchoolInfo, UserProfile } from '../types/game';
 
@@ -257,13 +263,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
       }
 
       // Only fall back to direct Firebase Auth + Firestore if backend API/DB is unavailable
-      const isServerUnavailable =
-        msg.includes('Database server belum terhubung') ||
-        msg.includes('Database sedang disiapkan') ||
-        msg.includes('Failed to fetch') ||
-        msg.includes('(503)') ||
-        msg.includes('(502)');
-      if (!isServerUnavailable) {
+      if (!isApiUnavailableError(syncErr)) {
         throw syncErr;
       }
 
@@ -413,13 +413,51 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
       setAuthToken(res.token, 'classroom');
       await finishLogin(Boolean(res.isNewUser));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Gagal masuk ke SMILE LEARNING QUEST.';
-      setError(msg);
-      if (role === 'student' && mode === 'register' && msg.toLowerCase().includes('sudah terdaftar')) {
-        setAlreadyRegisteredHint(true);
-      }
-      if (role === 'student' && mode === 'login' && msg.toLowerCase().includes('belum terdaftar')) {
-        setNotRegisteredHint(true);
+      if (isApiUnavailableError(err)) {
+        if (role === 'admin') {
+          setError(
+            'Server database belum aktif di domain ini. Untuk masuk sebagai Administrator, klik tombol "Masuk Admin dengan Akun Google (opa.alam03@gmail.com)" di atas.',
+          );
+        } else {
+          try {
+            const localUser =
+              mode === 'register'
+                ? await registerLocalAccount({
+                    username: normalizedUsername,
+                    password,
+                    displayName: displayName.trim(),
+                    gradeLevel,
+                    securityQuestion,
+                    securityAnswer: securityAnswer.trim(),
+                  })
+                : await loginLocalAccount({
+                    username: normalizedUsername,
+                    password,
+                  });
+            setAuthToken(null, null);
+            onAuthenticated(localUser, null, null, mode === 'register');
+            return;
+          } catch (localErr: unknown) {
+            const localMsg =
+              localErr instanceof Error ? localErr.message : 'Gagal masuk ke SMILE LEARNING QUEST.';
+            setError(localMsg);
+            if (mode === 'register' && localMsg.toLowerCase().includes('sudah terdaftar')) {
+              setAlreadyRegisteredHint(true);
+            }
+            if (mode === 'login' && localMsg.toLowerCase().includes('belum terdaftar')) {
+              setNotRegisteredHint(true);
+            }
+          }
+        }
+      } else {
+        const msg = err instanceof Error ? err.message : 'Gagal masuk ke SMILE LEARNING QUEST.';
+        setError(msg);
+        if (role === 'student' && mode === 'register' && msg.toLowerCase().includes('sudah terdaftar')) {
+          setAlreadyRegisteredHint(true);
+        }
+        if (role === 'student' && mode === 'login' && msg.toLowerCase().includes('belum terdaftar')) {
+          setNotRegisteredHint(true);
+        }
       }
     } finally {
       setLoading(false);
@@ -446,7 +484,18 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
       setForgotUseAdminCode(!res.hasSecurityQuestion || res.hasActiveAdminCode);
       setForgotStep('verify');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Gagal mencari akun.');
+      if (isApiUnavailableError(err)) {
+        try {
+          const localRes = lookupLocalAccountRecovery(forgotUsername.trim());
+          setForgotInfo(localRes);
+          setForgotUseAdminCode(false);
+          setForgotStep('verify');
+        } catch (localErr: unknown) {
+          setError(localErr instanceof Error ? localErr.message : 'Gagal mencari akun.');
+        }
+      } else {
+        setError(err instanceof Error ? err.message : 'Gagal mencari akun.');
+      }
     } finally {
       setLoading(false);
     }
@@ -487,7 +536,29 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
       setForgotInfo(null);
       setMode('login');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Gagal memperbarui kata sandi.');
+      if (isApiUnavailableError(err) && !forgotUseAdminCode) {
+        try {
+          const localRes = await resetLocalAccountPassword({
+            username: forgotUsername.trim(),
+            securityAnswer: forgotAnswer.trim(),
+            newPassword: forgotNewPassword,
+          });
+          setForgotSuccess(localRes.message);
+          setUsername(forgotUsername.trim());
+          setPassword('');
+          setForgotAnswer('');
+          setForgotAdminCode('');
+          setForgotNewPassword('');
+          setForgotConfirmPassword('');
+          setForgotStep('lookup');
+          setForgotInfo(null);
+          setMode('login');
+        } catch (localErr: unknown) {
+          setError(localErr instanceof Error ? localErr.message : 'Gagal memperbarui kata sandi.');
+        }
+      } else {
+        setError(err instanceof Error ? err.message : 'Gagal memperbarui kata sandi.');
+      }
     } finally {
       setLoading(false);
     }

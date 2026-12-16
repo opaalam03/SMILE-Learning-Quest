@@ -30,6 +30,52 @@ export async function getActiveToken(forceRefresh = false): Promise<string | nul
   return memoryToken;
 }
 
+export class ApiError extends Error {
+  status: number;
+  isUnavailable: boolean;
+
+  constructor(message: string, status = 0, isUnavailable = false) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.isUnavailable = isUnavailable;
+  }
+}
+
+export function isApiUnavailableError(err: unknown): boolean {
+  if (err instanceof ApiError && err.isUnavailable) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    msg.includes('Database server belum terhubung') ||
+    msg.includes('Database sedang disiapkan') ||
+    msg.includes('Layanan API server tidak ditemukan') ||
+    msg.includes('Failed to fetch') ||
+    msg.includes('NetworkError') ||
+    msg.includes('NOT_FOUND') ||
+    msg.includes('(503)') ||
+    msg.includes('(502)') ||
+    msg.includes('(504)')
+  );
+}
+
+function isRawPlatformErrorBody(status: number, parsedJson: boolean, text: string): boolean {
+  if (parsedJson) return false;
+  const trimmed = text.trim();
+  if (!trimmed) return status === 404 || status >= 500;
+  return (
+    status === 404 ||
+    trimmed.includes('NOT_FOUND') ||
+    trimmed.includes('The page could not be found') ||
+    trimmed.startsWith('<!DOCTYPE') ||
+    trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<html') ||
+    trimmed.startsWith('Cannot POST ') ||
+    trimmed.startsWith('Cannot GET ')
+  );
+}
+
 export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const token = await getActiveToken();
   const headers = new Headers(options.headers || {});
@@ -40,7 +86,17 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(url, { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(url, { ...options, headers });
+  } catch {
+    throw new ApiError(
+      'Tidak dapat terhubung ke server API. Periksa koneksi internet Anda.',
+      0,
+      true,
+    );
+  }
+
   const text = await res.text();
   let data: unknown = {};
   let parsedJson = false;
@@ -54,12 +110,27 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   }
 
   if (!res.ok) {
-    const errMsg =
-      (data as { error?: string })?.error || `Permintaan gagal (${res.status}).`;
-    throw new Error(errMsg);
+    const rawMissing = isRawPlatformErrorBody(res.status, parsedJson, text);
+    const serverErrText = parsedJson ? (data as { error?: string })?.error : undefined;
+    const isUnavailable =
+      rawMissing ||
+      res.status === 502 ||
+      res.status === 503 ||
+      res.status === 504 ||
+      Boolean(
+        serverErrText &&
+          (serverErrText.includes('Database server belum terhubung') ||
+            serverErrText.includes('Database sedang disiapkan')),
+      );
+
+    const cleanMsg = rawMissing
+      ? `Layanan API server tidak ditemukan (${res.status}).`
+      : serverErrText || `Permintaan gagal (${res.status}).`;
+    throw new ApiError(cleanMsg, res.status, isUnavailable);
   }
+
   if (res.status !== 204 && !parsedJson) {
-    throw new Error('Respons server tidak valid. Silakan muat ulang atau coba lagi.');
+    throw new ApiError('Respons server tidak valid. Silakan muat ulang atau coba lagi.', res.status, true);
   }
   return data as T;
 }

@@ -8,6 +8,7 @@ import { LandingPage } from './components/LandingPage';
 import { TeacherDashboard } from './components/TeacherDashboard';
 import { setAuthToken } from './lib/api';
 import { auth } from './lib/firebase';
+import { updateLocalAccountProfile } from './lib/localAuthFallback';
 import type { ClassInfo, SchoolInfo, UserProfile } from './types/game';
 
 type Screen =
@@ -78,6 +79,7 @@ export default function App() {
       <AvatarCreator
         user={user}
         onSaved={(updated) => {
+          updateLocalAccountProfile(updated);
           setUser(updated);
           setScreen('play');
         }}
@@ -108,7 +110,10 @@ export default function App() {
     <GamePlayView
       user={user}
       school={school}
-      onUserUpdated={(updated) => setUser(updated)}
+      onUserUpdated={(updated) => {
+        updateLocalAccountProfile(updated);
+        setUser(updated);
+      }}
       onOpenAvatar={() => setScreen('avatar')}
       onOpenTeacherDashboard={() => setScreen('teacher_dashboard')}
       onOpenAdminDashboard={() => setScreen('admin_dashboard')}

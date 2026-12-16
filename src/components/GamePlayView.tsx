@@ -928,6 +928,8 @@ export function GamePlayView({
     };
 
     const connect = async (forceTokenRefresh = false) => {
+      const token = await getActiveToken(forceTokenRefresh);
+      if (!token || closedByUnmount) return;
       try {
         const healthRes = await fetch('/api/health');
         if (healthRes.ok) {
@@ -949,8 +951,7 @@ export function GamePlayView({
       } catch {
         // Proceed with socket attempt if health probe fails
       }
-      const token = await getActiveToken(forceTokenRefresh);
-      if (!token || closedByUnmount) return;
+      if (closedByUnmount) return;
       const handshakeIsland = islandSlugRef.current;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}&island=${encodeURIComponent(handshakeIsland)}`;

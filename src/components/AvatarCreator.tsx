@@ -14,6 +14,7 @@ import {
 import { Check, Coins, Lock, Sparkles } from 'lucide-react';
 import { animateAvatarRig, buildAvatarRig } from '../babylon/avatarBuilder';
 import { apiFetch } from '../lib/api';
+import { updateLocalAccountProfile } from '../lib/localAuthFallback';
 import type { AvatarConfig, RewardItem, UserProfile } from '../types/game';
 
 interface AvatarCreatorProps {
@@ -145,7 +146,9 @@ export function AvatarCreator({ user, onSaved, onCancel }: AvatarCreatorProps) {
       onSaved(res.user);
     } catch (err: unknown) {
       if (user.id === 0) {
-        onSaved({ ...user, avatarConfig: payloadConfig });
+        const updatedLocal: UserProfile = { ...user, avatarConfig: payloadConfig };
+        updateLocalAccountProfile(updatedLocal);
+        onSaved(updatedLocal);
       } else {
         setError(err instanceof Error ? err.message : 'Gagal menyimpan avatar.');
       }
