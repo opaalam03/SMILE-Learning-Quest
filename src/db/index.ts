@@ -34,11 +34,27 @@ export const createPool = () => {
               : {}),
           }),
       max: 10,
-      connectionTimeoutMillis: 8000,
+      idleTimeoutMillis: 20_000,
+      connectionTimeoutMillis: 10_000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
+      allowExitOnIdle: true,
     });
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      const code = (err as { code?: string })?.code || '';
+      const isTransientIdleDrop =
+        msg.includes('Connection terminated') ||
+        msg.includes('ECONNRESET') ||
+        msg.includes('EPIPE') ||
+        code === '57P01' ||
+        code === 'ECONNRESET';
+      if (isTransientIdleDrop) {
+        console.warn('SQL idle pool client recycled after remote close:', msg);
+        return;
+      }
+      console.warn('SQL pool client error (client will be replaced):', msg);
     });
   }
   return global._postgresPool;

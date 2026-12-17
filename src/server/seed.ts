@@ -31,7 +31,14 @@ let seedPromise: Promise<void> | null = null;
 
 export async function ensureSeedData(): Promise<void> {
   if (seedPromise) return seedPromise;
-  seedPromise = runSeed().catch((err) => {
+  seedPromise = runSeed().catch(async (err) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('Connection terminated') || msg.includes('ECONNRESET')) {
+      return runSeed().catch((retryErr) => {
+        seedPromise = null;
+        throw retryErr;
+      });
+    }
     seedPromise = null;
     throw err;
   });
