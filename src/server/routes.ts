@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { Express } from 'express';
 import { and, desc, eq, gte, isNotNull, or, sql } from 'drizzle-orm';
 import { FAITH_PLACES, SEVEN_HABITS } from '../data/habitsAndFaith.ts';
-import { db, hasSqlConfig } from '../db/index.ts';
+import { db, hasSqlConfig, isDatabaseConnectionError } from '../db/index.ts';
 import {
   classes,
   gameConfig,
@@ -58,20 +58,24 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
     const stats = mpServer.getActiveStats();
     let islandCounts = { ...stats.islandCounts };
     let totalOnline = stats.totalOnline;
-    if (hasSqlConfig()) {
-      const liveRows = await fetchAllLiveMpPlayers();
-      if (liveRows.length > 0 || !mpServer.isRealtime) {
-        const merged: Record<string, number> = {};
-        for (const slug of ALL_ISLAND_SLUGS) merged[slug] = 0;
-        for (const row of liveRows) {
-          merged[row.islandSlug] = (merged[row.islandSlug] || 0) + 1;
+    try {
+      if (hasSqlConfig()) {
+        const liveRows = await fetchAllLiveMpPlayers();
+        if (liveRows.length > 0 || !mpServer.isRealtime) {
+          const merged: Record<string, number> = {};
+          for (const slug of ALL_ISLAND_SLUGS) merged[slug] = 0;
+          for (const row of liveRows) {
+            merged[row.islandSlug] = (merged[row.islandSlug] || 0) + 1;
+          }
+          // Keep whichever count is higher per island during transition
+          for (const slug of ALL_ISLAND_SLUGS) {
+            islandCounts[slug] = Math.max(islandCounts[slug] || 0, merged[slug] || 0);
+          }
+          totalOnline = Math.max(totalOnline, liveRows.length);
         }
-        // Keep whichever count is higher per island during transition
-        for (const slug of ALL_ISLAND_SLUGS) {
-          islandCounts[slug] = Math.max(islandCounts[slug] || 0, merged[slug] || 0);
-        }
-        totalOnline = Math.max(totalOnline, liveRows.length);
       }
+    } catch (err) {
+      console.warn('GET /api/multiplayer/rooms error:', err);
     }
     res.json({
       supportsWs: Boolean(mpServer.isRealtime),
@@ -144,6 +148,9 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       res.json({ schools: schoolRows, classes: classRows });
     } catch (err) {
       console.error('Failed to load public schools:', err);
+      if (isDatabaseConnectionError(err)) {
+        return res.status(503).json({ error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.' });
+      }
       res.status(500).json({ error: 'Gagal memuat daftar sekolah.' });
     }
   });
@@ -163,6 +170,9 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       });
     } catch (err) {
       console.error('Admin status error:', err);
+      if (isDatabaseConnectionError(err)) {
+        return res.status(503).json({ error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.' });
+      }
       res.status(500).json({ error: 'Gagal memeriksa status administrator.' });
     }
   });
@@ -243,6 +253,9 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       res.json({ token, user });
     } catch (err) {
       console.error('Admin claim error:', err);
+      if (isDatabaseConnectionError(err)) {
+        return res.status(503).json({ error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.' });
+      }
       res.status(500).json({ error: 'Gagal membuat akun administrator pertama.' });
     }
   });
@@ -599,6 +612,16 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       res.status(201).json({ token, user: safe, isNewUser: true });
     } catch (err) {
       console.error('Classroom login error:', err);
+      if ((err as { code?: string })?.code === '23505') {
+        return res.status(409).json({
+          error: 'Username sudah terdaftar. Silakan masuk menggunakan akun yang sudah ada.',
+        });
+      }
+      if (isDatabaseConnectionError(err)) {
+        return res.status(503).json({
+          error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.',
+        });
+      }
       res.status(500).json({ error: 'Terjadi kesalahan saat proses autentikasi.' });
     }
   });
@@ -681,6 +704,11 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       res.json({ user: sanitizeUser(updated[0]), isNewUser });
     } catch (err) {
       console.error('Google sync error:', err);
+      if (isDatabaseConnectionError(err)) {
+        return res.status(503).json({
+          error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.',
+        });
+      }
       res.status(500).json({ error: 'Gagal menyinkronkan profil akun Google.' });
     }
   });
@@ -773,6 +801,11 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       });
     } catch (err) {
       console.error('Forgot password lookup error:', err);
+      if (isDatabaseConnectionError(err)) {
+        return res.status(503).json({
+          error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.',
+        });
+      }
       res.status(500).json({ error: 'Gagal memeriksa data pemulihan akun.' });
     }
   });
@@ -904,6 +937,11 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       });
     } catch (err) {
       console.error('Forgot password reset error:', err);
+      if (isDatabaseConnectionError(err)) {
+        return res.status(503).json({
+          error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.',
+        });
+      }
       res.status(500).json({ error: 'Gagal memperbarui kata sandi.' });
     }
   });
@@ -963,6 +1001,11 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       });
     } catch (err) {
       console.error('Request admin reset error:', err);
+      if (isDatabaseConnectionError(err)) {
+        return res.status(503).json({
+          error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.',
+        });
+      }
       res.status(500).json({ error: 'Gagal mengirim permintaan reset ke Administrator.' });
     }
   });
@@ -979,6 +1022,11 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       res.json({ user: u, school, classRoom });
     } catch (err) {
       console.error('GET /api/me failed:', err);
+      if (isDatabaseConnectionError(err)) {
+        return res.status(503).json({
+          error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.',
+        });
+      }
       res.status(500).json({ error: 'Gagal memuat profil pengguna.' });
     }
   });
@@ -1259,6 +1307,11 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       });
     } catch (err) {
       console.error('World data error:', err);
+      if (isDatabaseConnectionError(err)) {
+        return res.status(503).json({
+          error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.',
+        });
+      }
       res.status(500).json({ error: 'Gagal memuat data dunia SMILE LEARNING QUEST.' });
     }
   });

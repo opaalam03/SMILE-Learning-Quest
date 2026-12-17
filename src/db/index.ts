@@ -14,6 +14,52 @@ export function hasSqlConfig(): boolean {
   );
 }
 
+export function isDatabaseConnectionError(err: unknown): boolean {
+  if (!err) return false;
+  const code = String((err as { code?: unknown })?.code || '');
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  if (
+    [
+      'ECONNREFUSED',
+      'ENOTFOUND',
+      'ETIMEDOUT',
+      'ECONNRESET',
+      'EPIPE',
+      'EHOSTUNREACH',
+      'ENETUNREACH',
+      '57P01',
+      '57P02',
+      '57P03',
+      '08000',
+      '08001',
+      '08003',
+      '08004',
+      '08006',
+      '28P01',
+      '3D000',
+      '42P01',
+    ].includes(code)
+  ) {
+    return true;
+  }
+  return (
+    msg.includes('connection terminated') ||
+    msg.includes('connection refused') ||
+    msg.includes('econnrefused') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('enotfound') ||
+    msg.includes('timeout exceeded') ||
+    msg.includes('getaddrinfo') ||
+    msg.includes('self-signed certificate') ||
+    msg.includes('ssl') ||
+    msg.includes('does not exist') ||
+    msg.includes('password authentication failed') ||
+    msg.includes('too many clients') ||
+    msg.includes('remaining connection slots')
+  );
+}
+
 export const createPool = () => {
   if (!global._postgresPool) {
     const connStr = process.env.DATABASE_URL || process.env.POSTGRES_URL;

@@ -585,7 +585,13 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
       );
       setForgotSuccess(res.message);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Gagal mengirim permintaan ke Administrator.');
+      if (isApiUnavailableError(err)) {
+        setError(
+          'Pengajuan kode reset ke Administrator memerlukan koneksi database aktif. Gunakan jawaban pertanyaan keamanan yang dibuat saat mendaftar.',
+        );
+      } else {
+        setError(err instanceof Error ? err.message : 'Gagal mengirim permintaan ke Administrator.');
+      }
     } finally {
       setLoading(false);
     }

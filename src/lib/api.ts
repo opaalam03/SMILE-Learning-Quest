@@ -51,9 +51,12 @@ export function isApiUnavailableError(err: unknown): boolean {
     msg.includes('Database server belum terhubung') ||
     msg.includes('Database sedang disiapkan') ||
     msg.includes('Layanan API server tidak ditemukan') ||
+    msg.includes('Server API sedang tidak tersedia') ||
     msg.includes('Failed to fetch') ||
     msg.includes('NetworkError') ||
     msg.includes('NOT_FOUND') ||
+    msg.includes('FUNCTION_INVOCATION_FAILED') ||
+    msg.includes('(500)') ||
     msg.includes('(503)') ||
     msg.includes('(502)') ||
     msg.includes('(504)')
@@ -66,7 +69,12 @@ function isRawPlatformErrorBody(status: number, parsedJson: boolean, text: strin
   if (!trimmed) return status === 404 || status >= 500;
   return (
     status === 404 ||
+    status >= 500 ||
     trimmed.includes('NOT_FOUND') ||
+    trimmed.includes('FUNCTION_INVOCATION_FAILED') ||
+    trimmed.includes('INTERNAL_SERVER_ERROR') ||
+    trimmed.includes('EDGE_FUNCTION_INVOCATION_FAILED') ||
+    trimmed.includes('A server error has occurred') ||
     trimmed.includes('The page could not be found') ||
     trimmed.startsWith('<!DOCTYPE') ||
     trimmed.startsWith('<!doctype') ||
@@ -111,21 +119,27 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
 
   if (!res.ok) {
     const rawMissing = isRawPlatformErrorBody(res.status, parsedJson, text);
-    const serverErrText = parsedJson ? (data as { error?: string })?.error : undefined;
+    const rawServerError = parsedJson ? (data as { error?: unknown })?.error : undefined;
+    const serverErrText = typeof rawServerError === 'string' && rawServerError.trim() ? rawServerError : undefined;
     const isUnavailable =
       rawMissing ||
-      res.status === 502 ||
-      res.status === 503 ||
-      res.status === 504 ||
+      res.status >= 500 ||
       Boolean(
         serverErrText &&
           (serverErrText.includes('Database server belum terhubung') ||
-            serverErrText.includes('Database sedang disiapkan')),
+            serverErrText.includes('Database sedang disiapkan') ||
+            serverErrText.includes('gangguan sementara pada server API') ||
+            serverErrText.includes('kesalahan sementara pada server API')),
       );
 
     const cleanMsg = rawMissing
-      ? `Layanan API server tidak ditemukan (${res.status}).`
-      : serverErrText || `Permintaan gagal (${res.status}).`;
+      ? res.status >= 500
+        ? `Server API sedang tidak tersedia (${res.status}).`
+        : `Layanan API server tidak ditemukan (${res.status}).`
+      : serverErrText ||
+        (res.status >= 500
+          ? `Server API sedang tidak tersedia (${res.status}).`
+          : `Permintaan gagal (${res.status}).`);
     throw new ApiError(cleanMsg, res.status, isUnavailable);
   }
 

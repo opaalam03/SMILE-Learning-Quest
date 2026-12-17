@@ -1,10 +1,17 @@
 import crypto from 'node:crypto';
 import type { Express, NextFunction, Response } from 'express';
 import { eq } from 'drizzle-orm';
-import { db, hasSqlConfig } from '../db/index.ts';
+import { db, hasSqlConfig, isDatabaseConnectionError } from '../db/index.ts';
 import { gameConfig, users } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { isLikelyFirebaseJwt, requireAuth, requireRole, sanitizeUser, type AuthRequest } from './auth.ts';
+import {
+  authenticateToken,
+  isLikelyFirebaseJwt,
+  requireAuth,
+  requireRole,
+  sanitizeUser,
+  type AuthRequest,
+} from './auth.ts';
 
 function requireSqlDb(_req: AuthRequest, res: Response, next: NextFunction) {
   if (!hasSqlConfig()) {
@@ -285,9 +292,8 @@ export function registerQrisRoutes(app: Express) {
       }> = [];
       let latestReadyCode = '';
 
-      let authUser: Awaited<ReturnType<typeof import('./auth.ts')['authenticateToken']>> = null;
+      let authUser: Awaited<ReturnType<typeof authenticateToken>> = null;
       if (authHeader && authHeader.startsWith('Bearer ')) {
-        const { authenticateToken } = await import('./auth.ts');
         authUser = await authenticateToken(authHeader.slice(7).trim()).catch(() => null);
       }
 
@@ -352,6 +358,15 @@ export function registerQrisRoutes(app: Express) {
       });
     } catch (err) {
       console.error('GET /api/qris/public error:', err);
+      if (isDatabaseConnectionError(err)) {
+        return res.json({
+          settings: DEFAULT_QRIS_SETTINGS,
+          premiumUnlocked: false,
+          activatedCode: '',
+          activatedAt: '',
+          dbConfigured: false,
+        });
+      }
       res.status(500).json({ error: 'Gagal memuat pengaturan QRIS Top-Up.' });
     }
   });

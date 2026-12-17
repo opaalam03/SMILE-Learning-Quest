@@ -31,5 +31,36 @@ export function createExpressApp(mpServer?: SmileQuestMultiplayerServer) {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
   registerRoutes(app, mpServer ?? SERVERLESS_MP_FALLBACK);
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
+  });
+
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      console.error('Express error middleware:', err);
+      if (res.headersSent) return;
+      const rawStatus =
+        typeof (err as { status?: unknown })?.status === 'number'
+          ? (err as { status: number }).status
+          : typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 500;
+      const status = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+      const message =
+        status === 400
+          ? 'Format data permintaan tidak valid.'
+          : status === 413
+            ? 'Ukuran data yang dikirim terlalu besar.'
+            : 'Terjadi kesalahan sementara pada server API.';
+      res.status(status).json({ error: message });
+    },
+  );
+
   return app;
 }

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { db, isDatabaseConnectionError } from '../db/index.ts';
 import { classes, schools, users, type AvatarConfig } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 
@@ -276,6 +276,11 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
     next();
   } catch (err) {
     console.error('Auth verification failed:', err);
+    if (isDatabaseConnectionError(err)) {
+      return res.status(503).json({
+        error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.',
+      });
+    }
     return res.status(401).json({ error: 'Gagal memverifikasi sesi pengguna.' });
   }
 }
