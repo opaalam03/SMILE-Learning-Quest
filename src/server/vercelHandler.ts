@@ -12,6 +12,23 @@ type VercelAugmentedReq = IncomingMessage & {
   complete?: boolean;
 };
 
+function safeSetProp(obj: object, key: string, value: unknown) {
+  try {
+    Object.defineProperty(obj, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } catch {
+    try {
+      (obj as Record<string, unknown>)[key] = value;
+    } catch {
+      // ignore read-only non-configurable properties
+    }
+  }
+}
+
 function prepareVercelRequest(req: VercelAugmentedReq) {
   const rawUrl = req.url || '/';
   try {
@@ -21,13 +38,21 @@ function prepareVercelRequest(req: VercelAugmentedReq) {
       parsed.searchParams.delete('__vpath');
       const qs = parsed.searchParams.toString();
       const normalizedPath = vpath.replace(/^\/+/, '');
-      req.url = `/api/${normalizedPath}${qs ? `?${qs}` : ''}`;
-      delete req.originalUrl;
+      safeSetProp(req, 'url', `/api/${normalizedPath}${qs ? `?${qs}` : ''}`);
+      try {
+        delete req.originalUrl;
+      } catch {
+        // ignore if non-configurable
+      }
     } else if (!parsed.pathname.startsWith('/api/') && parsed.pathname !== '/api') {
       const cleanPath = parsed.pathname.replace(/^\/+/, '');
       const qs = parsed.searchParams.toString();
-      req.url = `/api/${cleanPath}${qs ? `?${qs}` : ''}`;
-      delete req.originalUrl;
+      safeSetProp(req, 'url', `/api/${cleanPath}${qs ? `?${qs}` : ''}`);
+      try {
+        delete req.originalUrl;
+      } catch {
+        // ignore if non-configurable
+      }
     }
   } catch {
     // keep rawUrl if URL parsing fails
@@ -47,26 +72,26 @@ function prepareVercelRequest(req: VercelAugmentedReq) {
       if (typeof preBody === 'string') {
         const trimmed = preBody.trim();
         try {
-          req.body = trimmed ? JSON.parse(trimmed) : {};
+          safeSetProp(req, 'body', trimmed ? JSON.parse(trimmed) : {});
         } catch {
           // leave non-JSON string as-is
         }
       } else if (Buffer.isBuffer(preBody)) {
         const trimmed = preBody.toString('utf8').trim();
         try {
-          req.body = trimmed ? JSON.parse(trimmed) : {};
+          safeSetProp(req, 'body', trimmed ? JSON.parse(trimmed) : {});
         } catch {
           // leave non-JSON buffer as-is
         }
       }
-      req._body = true;
+      safeSetProp(req, '_body', true);
     } else if (hasBodyMethod && (req.readableEnded || req.complete)) {
-      req.body = {};
-      req._body = true;
+      safeSetProp(req, 'body', {});
+      safeSetProp(req, '_body', true);
     }
   } catch {
-    req.body = {};
-    req._body = true;
+    safeSetProp(req, 'body', {});
+    safeSetProp(req, '_body', true);
   }
 }
 

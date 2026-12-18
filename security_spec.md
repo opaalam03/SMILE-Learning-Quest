@@ -13,15 +13,17 @@
   - Owner may `create`/`update` ONLY in an atomic batch/transaction alongside redeeming a valid `topup_codes/{activatedCode}` document (`getAfter` verifies `status == 'active'` and `redeemedByUid == request.auth.uid`).
   - Admin may `create`/`update`/`delete`.
 - `/admins/{adminUid}`: Admin allowlist documents. Only existing Admins may read/write; `isOwner(adminUid)` may read own doc.
-- `/mp_presence/{playerId}`: Real-time 3D multiplayer presence & avatar state per verified player (NO PII/email/phone).
-  - Verified signed-in users (`email_verified == true`) may `read` (`get`, `list`) active players in islands.
+- `/mp_presence/{playerId}`: Real-time 3D multiplayer presence & avatar state per signed-in player (`google.com` verified or `anonymous` classroom session, NO PII/email/phone).
+  - Signed-in MP users (`isMpAuthenticated()`) may `read` (`get`, `list` with `slotId`/`islandSlug` bounds) active players in islands.
   - Only the owner (`request.auth.uid == playerId`) may `create`/`update` their own presence with strict field allow-lists, bounded coordinates, allowed island slugs, and `updatedAt == request.time`.
   - Owner or Admin may `delete`.
 - `/mp_parties/{partyCode}`: Collaborative study groups (`TIM-XXX`, max 4 players).
-  - Verified signed-in users may `get` a party by exact `TIM-XXX` code (`list` denied to prevent enumeration).
-  - Verified signed-in users may `create` a party starting with only themselves (`memberUids == [request.auth.uid]`).
+  - Signed-in MP users (`isMpAuthenticated()`) may `get` a party by exact `TIM-XXX` code (`list` denied to prevent enumeration).
+  - Signed-in MP users may `create` a party starting with only themselves (`memberUids == [request.auth.uid]`).
   - Action-based `update`: Join (add self while size < 4), Leave (remove self while >= 2 members), or Challenge/Island sync (existing member only).
   - Leader, sole remaining member, or Admin may `delete`.
+- `/player_saves/{userId}`: Private per-UID progress save (XP, coins, level, currentIsland, avatar, keys, badges, unlockedAccessories, completedStationsByIsland).
+  - Only the owner (`request.auth.uid == userId`) may `get`, `create`, `update`, or `delete` their own save (`list` denied).
 
 ## Eight-Pillar Invariants
 1. Default-deny catch-all (`match /{document=**} { allow read, write: if false; }`).

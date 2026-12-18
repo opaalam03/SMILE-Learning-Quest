@@ -13,6 +13,13 @@ service cloud.firestore {
         request.auth.token.email_verified == true;
     }
 
+    function isMpAuthenticated() {
+      return isSignedIn() && (
+        request.auth.token.firebase.sign_in_provider == 'anonymous' ||
+        isVerifiedEmail()
+      );
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -281,6 +288,33 @@ service cloud.firestore {
         request.resource.data.updatedAt == request.time;
     }
 
+    function isValidPlayerSave(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'gradeLevel', 'currentIsland', 'xp', 'coins',
+          'level', 'hearts', 'collectedKeys', 'badges', 'unlockedAccessories',
+          'avatarConfig', 'completedStationsByIsland', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'gradeLevel', 'currentIsland', 'xp', 'coins',
+          'level', 'hearts', 'collectedKeys', 'badges', 'unlockedAccessories',
+          'avatarConfig', 'completedStationsByIsland', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+        data.gradeLevel is int && data.gradeLevel >= 1 && data.gradeLevel <= 12 &&
+        data.currentIsland is string && isAllowedIsland(data.currentIsland) &&
+        data.xp is int && data.xp >= 0 && data.xp <= 10000000 &&
+        data.coins is int && data.coins >= 0 && data.coins <= 10000000 &&
+        data.level is int && data.level >= 1 && data.level <= 20 &&
+        data.hearts is int && data.hearts >= 0 && data.hearts <= 20 &&
+        data.collectedKeys is list && data.collectedKeys.size() <= 30 &&
+        data.badges is list && data.badges.size() <= 50 &&
+        data.unlockedAccessories is list && data.unlockedAccessories.size() <= 30 &&
+        (data.avatarConfig == null || isValidMpAvatarConfig(data.avatarConfig)) &&
+        data.completedStationsByIsland is map && data.completedStationsByIsland.size() <= 20 &&
+        data.updatedAt == request.time;
+    }
+
     match /qris_settings/{settingId} {
       allow get: if isValidId(settingId);
       allow list: if isAdmin();
@@ -364,27 +398,29 @@ service cloud.firestore {
     }
 
     match /mp_presence/{playerId} {
-      allow get: if isVerifiedEmail() && isValidId(playerId);
-      allow list: if isVerifiedEmail();
-      allow create, update: if isVerifiedEmail() &&
+      allow get: if isMpAuthenticated() && isValidId(playerId);
+      allow list: if isMpAuthenticated() &&
+        resource.data.slotId is int &&
+        resource.data.islandSlug is string;
+      allow create, update: if isMpAuthenticated() &&
         isValidId(playerId) &&
         isOwner(playerId) &&
         isValidMpPresence(request.resource.data, playerId);
-      allow delete: if isVerifiedEmail() &&
+      allow delete: if isMpAuthenticated() &&
         isValidId(playerId) &&
         (isOwner(playerId) || isAdmin());
     }
 
     match /mp_parties/{partyCode} {
-      allow get: if isVerifiedEmail() &&
+      allow get: if isMpAuthenticated() &&
         isValidId(partyCode) &&
         partyCode.matches('^TIM-[0-9]{3}$');
       allow list: if false;
-      allow create: if isVerifiedEmail() &&
+      allow create: if isMpAuthenticated() &&
         isValidId(partyCode) &&
         partyCode.matches('^TIM-[0-9]{3}$') &&
         isValidMpPartyCreate(request.resource.data, partyCode);
-      allow update: if isVerifiedEmail() &&
+      allow update: if isMpAuthenticated() &&
         isValidId(partyCode) &&
         partyCode.matches('^TIM-[0-9]{3}$') && (
           isValidMpPartyJoin() ||
@@ -392,13 +428,25 @@ service cloud.firestore {
           isValidMpPartyChallenge() ||
           isAdmin()
         );
-      allow delete: if isVerifiedEmail() &&
+      allow delete: if isMpAuthenticated() &&
         isValidId(partyCode) &&
         partyCode.matches('^TIM-[0-9]{3}$') && (
           isAdmin() ||
           resource.data.leaderUid == request.auth.uid ||
           (request.auth.uid in resource.data.memberUids && resource.data.memberUids.size() <= 1)
         );
+    }
+
+    match /player_saves/{userId} {
+      allow get: if isMpAuthenticated() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create, update: if isMpAuthenticated() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidPlayerSave(request.resource.data, userId);
+      allow delete: if isMpAuthenticated() &&
+        isValidId(userId) &&
+        (isOwner(userId) || isAdmin());
     }
 
     match /test/{docId} {

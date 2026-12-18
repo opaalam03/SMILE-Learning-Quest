@@ -3,7 +3,13 @@ import { getRedirectResult, signInWithPopup, signInWithRedirect, type User as Fi
 import { doc, getDoc, Timestamp } from 'firebase/firestore';
 import { ArrowLeft, CheckCircle2, Copy, ExternalLink, Eye, EyeOff, HelpCircle, KeyRound, Shield, UserCheck } from 'lucide-react';
 import { apiFetch, isApiUnavailableError, setAuthToken } from '../lib/api';
-import { auth, db, FIREBASE_PROJECT_ID, googleAuthProvider } from '../lib/firebase';
+import {
+  auth,
+  db,
+  ensureAnonymousFirebaseSession,
+  FIREBASE_PROJECT_ID,
+  googleAuthProvider,
+} from '../lib/firebase';
 import {
   loginLocalAccount,
   lookupLocalAccountRecovery,
@@ -411,6 +417,9 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
         },
       );
       setAuthToken(res.token, 'classroom');
+      if (role !== 'admin') {
+        void ensureAnonymousFirebaseSession();
+      }
       await finishLogin(Boolean(res.isNewUser));
     } catch (err: unknown) {
       if (isApiUnavailableError(err)) {
@@ -435,6 +444,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                     password,
                   });
             setAuthToken(null, null);
+            void ensureAnonymousFirebaseSession();
             onAuthenticated(localUser, null, null, mode === 'register');
             return;
           } catch (localErr: unknown) {

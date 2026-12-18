@@ -328,10 +328,47 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PlayerSave": {
+      "title": "PlayerSave",
+      "description": "Progres permainan privat per UID (XP, koin, level, pulau, avatar, kunci, lencana, dan stasiun selesai) untuk pengguna Google maupun non-Google.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "gradeLevel": { "type": "integer" },
+        "currentIsland": { "type": "string" },
+        "xp": { "type": "integer" },
+        "coins": { "type": "integer" },
+        "level": { "type": "integer" },
+        "hearts": { "type": "integer" },
+        "collectedKeys": { "type": "array", "items": { "type": "string" } },
+        "badges": { "type": "array", "items": { "type": "string" } },
+        "unlockedAccessories": { "type": "array", "items": { "type": "string" } },
+        "avatarConfig": { "type": "object" },
+        "completedStationsByIsland": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "gradeLevel",
+        "currentIsland",
+        "xp",
+        "coins",
+        "level",
+        "hearts",
+        "collectedKeys",
+        "badges",
+        "unlockedAccessories",
+        "avatarConfig",
+        "completedStationsByIsland",
+        "updatedAt"
+      ]
     }
   },
   "auth": {
-    "providers": ["google.com"]
+    "providers": ["google.com", "anonymous"]
   },
   "firestore": {
     "/qris_settings/{settingId}": {
@@ -381,6 +418,12 @@
         "$ref": "#/entities/MpParty"
       },
       "description": "Kelompok belajar multiplayer maksimal 4 pemain berbasis kode TIM-XXX."
+    },
+    "/player_saves/{userId}": {
+      "schema": {
+        "$ref": "#/entities/PlayerSave"
+      },
+      "description": "Simpanan progres permainan privat per pemain (Google & non-Google anonim)."
     }
   }
 }

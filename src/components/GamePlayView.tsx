@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup } from 'firebase/auth';
 import { collection, doc, getDoc, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
 import {
   Award,
@@ -49,8 +49,16 @@ import type {
   IslandRadarSnapshot,
   VehicleType,
 } from '../babylon/islandScenes';
-import { apiFetch, getActiveToken } from '../lib/api';
-import { auth, db } from '../lib/firebase';
+import { apiFetch, getActiveToken, isApiUnavailableError, setAuthToken } from '../lib/api';
+import {
+  auth,
+  db,
+  ensureAnonymousFirebaseSession,
+  FIREBASE_PROJECT_ID,
+  googleAuthProvider,
+  hasFirebaseMpAuth,
+  isAnonymousProviderDisabled,
+} from '../lib/firebase';
 import {
   computeStableSlotId,
   createMpParty,
@@ -59,6 +67,8 @@ import {
   FIRESTORE_MP_MAX_PLAYERS,
   joinMpParty,
   leaveMpParty,
+  loadFirestorePlayerSave,
+  saveFirestorePlayerSave,
   sendMpPartyChallenge,
   subscribeIslandPresence,
   subscribeMpParty,
@@ -271,6 +281,7 @@ export function GamePlayView({
   const [partyNotice, setPartyNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   );
+  const [partyNeedsGoogle, setPartyNeedsGoogle] = useState(false);
   const [httpPartyCode, setHttpPartyCode] = useState<string | null>(null);
   const httpPartyInviteSeqRef = useRef<number>(0);
   const [latestEmote, setLatestEmote] = useState<{ userId: number; text: string; seq: number } | null>(null);
@@ -421,6 +432,62 @@ export function GamePlayView({
       : [];
     setCompletedStations(Array.from(new Set([...localList, ...srvList])));
   }, [islandSlug, readLocalStations, serverStationsByIsland]);
+
+  // Sync non-SQL fallback progress with Firestore player_saves/{uid} (Google & Anonymous sessions)
+  const fsSaveLoadedUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (user.id > 0) return;
+    let active = true;
+    const syncInitial = async () => {
+      await auth.authStateReady().catch(() => {});
+      if (!hasFirebaseMpAuth(auth.currentUser)) {
+        await ensureAnonymousFirebaseSession();
+      }
+      const fbU = auth.currentUser;
+      if (!active || !hasFirebaseMpAuth(fbU) || !fbU) return;
+      if (fsSaveLoadedUidRef.current === fbU.uid) return;
+      fsSaveLoadedUidRef.current = fbU.uid;
+      const saved = await loadFirestorePlayerSave();
+      if (!active || !saved) return;
+      if (saved.completedStationsByIsland) {
+        setServerStationsByIsland((prev) => {
+          const merged = { ...prev };
+          for (const [slug, arr] of Object.entries(saved.completedStationsByIsland || {})) {
+            merged[slug] = Array.from(new Set([...(merged[slug] || []), ...(arr || [])]));
+          }
+          return merged;
+        });
+      }
+      const cur = userRef.current;
+      if (typeof saved.xp === 'number' && saved.xp > cur.xp) {
+        onUserUpdated({
+          ...cur,
+          xp: saved.xp,
+          coins: typeof saved.coins === 'number' ? Math.max(cur.coins, saved.coins) : cur.coins,
+          level: typeof saved.level === 'number' ? Math.max(cur.level, saved.level) : cur.level,
+          hearts: typeof saved.hearts === 'number' ? saved.hearts : cur.hearts,
+          collectedKeys: saved.collectedKeys?.length ? saved.collectedKeys : cur.collectedKeys,
+          badges: saved.badges?.length ? saved.badges : cur.badges,
+          unlockedAccessories: saved.unlockedAccessories?.length
+            ? Array.from(new Set([...cur.unlockedAccessories, ...saved.unlockedAccessories]))
+            : cur.unlockedAccessories,
+        });
+      }
+    };
+    void syncInitial();
+    return () => {
+      active = false;
+    };
+  }, [user.id, onUserUpdated]);
+
+  useEffect(() => {
+    if (user.id > 0) return;
+    const timer = setTimeout(() => {
+      if (!hasFirebaseMpAuth(auth.currentUser)) return;
+      void saveFirestorePlayerSave(user, serverStationsByIsland);
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [user, serverStationsByIsland]);
 
   // Real-time sync for Firestore user_unlocks (unlocks OR revokes immediately across devices)
   useEffect(() => {
@@ -959,7 +1026,7 @@ export function GamePlayView({
     const startHttpFallback = () => {
       if (closedByUnmount || httpFallbackTimer) return;
       wsBlockedOnHost = true;
-      if (auth.currentUser?.emailVerified) {
+      if (hasFirebaseMpAuth(auth.currentUser)) {
         setMpMode('firestore');
         return;
       }
@@ -977,7 +1044,12 @@ export function GamePlayView({
       const token = await getActiveToken(forceTokenRefresh);
       if (closedByUnmount) return;
       if (!token) {
-        if (auth.currentUser?.emailVerified) {
+        if (hasFirebaseMpAuth(auth.currentUser)) {
+          setMpMode('firestore');
+          return;
+        }
+        const anon = await ensureAnonymousFirebaseSession();
+        if (!closedByUnmount && anon.user) {
           setMpMode('firestore');
         }
         return;
@@ -998,9 +1070,16 @@ export function GamePlayView({
           }
           if (healthJson.supportsWs === false && !closedByUnmount) {
             wsBlockedOnHost = true;
-            if (auth.currentUser?.emailVerified) {
+            if (hasFirebaseMpAuth(auth.currentUser)) {
               setMpMode('firestore');
               return;
+            }
+            if (!healthJson.dbConfigured) {
+              const anon = await ensureAnonymousFirebaseSession();
+              if (!closedByUnmount && anon.user) {
+                setMpMode('firestore');
+                return;
+              }
             }
             if (healthJson.dbConfigured) {
               startHttpFallback();
@@ -1190,13 +1269,12 @@ export function GamePlayView({
     const unsubFbAuth = onAuthStateChanged(auth, (fbU) => {
       if (closedByUnmount) return;
       if (
-        fbU &&
-        fbU.emailVerified &&
+        hasFirebaseMpAuth(fbU) &&
         (mpModeRef.current === 'http' || (wsBlockedOnHost && mpModeRef.current === 'none'))
       ) {
         stopHttpFallback();
         setMpMode('firestore');
-      } else if (fbU && fbU.emailVerified && mpModeRef.current === 'none' && !wsRef.current) {
+      } else if (hasFirebaseMpAuth(fbU) && mpModeRef.current === 'none' && !wsRef.current) {
         void connect(false);
       }
     });
@@ -1219,7 +1297,7 @@ export function GamePlayView({
     };
   }, [showToast]); // keep single socket across island switches via room:switch
 
-  // Real-time Firestore Multiplayer engine (for Vercel / serverless Google accounts)
+  // Real-time Firestore Multiplayer engine (for Vercel / serverless Google & non-Google anonymous accounts)
   useEffect(() => {
     if (mpMode !== 'firestore') return;
     let disposed = false;
@@ -1227,7 +1305,7 @@ export function GamePlayView({
     let syncTimer: ReturnType<typeof setInterval> | null = null;
 
     const myFbUser = auth.currentUser;
-    if (!myFbUser || !myFbUser.emailVerified) return;
+    if (!hasFirebaseMpAuth(myFbUser) || !myFbUser) return;
 
     const activeUid = myFbUser.uid;
     const mySlotId = computeStableSlotId(activeUid, userRef.current.id > 0 ? userRef.current.id : undefined);
@@ -1381,7 +1459,7 @@ export function GamePlayView({
     };
   }, []);
 
-  // Subscribe to active Firestore study party (works seamlessly across Vercel & AI Studio for Google users)
+  // Subscribe to active Firestore study party (works across Vercel & AI Studio for Google & Anonymous users)
   useEffect(() => {
     if (!fsPartyCode) return;
     let unsub = () => {};
@@ -1389,7 +1467,7 @@ export function GamePlayView({
 
     const attach = (fbU: typeof auth.currentUser) => {
       unsub();
-      if (!active || !fbU || !fbU.emailVerified) return;
+      if (!active || !hasFirebaseMpAuth(fbU) || !fbU) return;
       unsub = subscribeMpParty(
         fsPartyCode,
         fbU.uid,
@@ -1412,7 +1490,7 @@ export function GamePlayView({
       );
     };
 
-    if (auth.currentUser?.emailVerified) {
+    if (hasFirebaseMpAuth(auth.currentUser)) {
       attach(auth.currentUser);
     }
     const unsubAuth = onAuthStateChanged(auth, (fbU) => {
@@ -1986,53 +2064,112 @@ export function GamePlayView({
     }
   };
 
+  const handleConnectGoogleForParty = async () => {
+    setPartyNotice(null);
+    setPartyBusy(true);
+    try {
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      if (!cred.user?.emailVerified) {
+        throw new Error('Akun Google belum terverifikasi.');
+      }
+      const idToken = await cred.user.getIdToken();
+      setAuthToken(idToken, 'firebase');
+      setPartyNeedsGoogle(false);
+      if (mpModeRef.current !== 'ws') {
+        setMpMode('firestore');
+      }
+      const msg = `Akun Google (${cred.user.email || 'aktif'}) terhubung! Silakan klik "Buat Kode Kelompok" atau "Gabung Kelompok".`;
+      setPartyNotice({ type: 'success', text: msg });
+      showToast(msg);
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      const msg =
+        code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request'
+          ? 'Jendela login Google ditutup sebelum selesai. Coba klik lagi.'
+          : code === 'auth/popup-blocked'
+            ? 'Pop-up login Google diblokir browser. Izinkan pop-up di browser lalu coba lagi.'
+            : err instanceof Error
+              ? err.message
+              : 'Gagal menghubungkan akun Google.';
+      setPartyNotice({ type: 'error', text: msg });
+      showToast(msg);
+    } finally {
+      setPartyBusy(false);
+    }
+  };
+
   const handleCreateParty = async () => {
     setPartyNotice(null);
+    setPartyNeedsGoogle(false);
     const myName = user.avatarConfig?.characterName || user.displayName || 'Petualang';
     const mySlotId =
       wsMyUserId && wsMyUserId > 0
         ? wsMyUserId
         : computeStableSlotId(auth.currentUser?.uid || user.uid, user.id > 0 ? user.id : undefined);
 
-    // 1. Prefer Firestore real-time party whenever signed in with Google (works across Vercel & AI Studio)
-    if (auth.currentUser?.emailVerified) {
-      setPartyBusy(true);
-      try {
+    setPartyBusy(true);
+    try {
+      await auth.authStateReady().catch(() => {});
+
+      // Prefer WebSocket when actively connected on WS-capable classroom server
+      if (wsRef.current?.readyState === WebSocket.OPEN && !hasFirebaseMpAuth(auth.currentUser)) {
+        wsRef.current.send(JSON.stringify({ type: 'party:create' }));
+        setTimeout(() => setPartyBusy(false), 1200);
+        return;
+      }
+
+      // Ensure Firebase session (Google OR Anonymous for non-Google classroom/local accounts)
+      let fbActive = hasFirebaseMpAuth(auth.currentUser);
+      let anonDisabled = isAnonymousProviderDisabled();
+      if (!fbActive) {
+        const anon = await ensureAnonymousFirebaseSession();
+        fbActive = Boolean(anon.user);
+        anonDisabled = anon.disabled;
+      }
+
+      if (fbActive) {
+        if (mpModeRef.current !== 'ws') {
+          setMpMode('firestore');
+        }
         const code = await createMpParty(islandSlug);
+        const fbSlotId =
+          wsMyUserId && wsMyUserId > 0
+            ? wsMyUserId
+            : computeStableSlotId(auth.currentUser?.uid || user.uid, user.id > 0 ? user.id : undefined);
         setFsPartyCode(code);
         fsPartyCodeRef.current = code;
         setHttpPartyCode(null);
         setParty({
           code,
           islandSlug,
-          memberIds: [mySlotId],
-          members: [{ userId: mySlotId, characterName: myName, level: user.level }],
+          memberIds: [fbSlotId],
+          members: [{ userId: fbSlotId, characterName: myName, level: user.level }],
         });
         fsTriggerSyncRef.current?.(true);
         const msg = `Kelompok Belajar ${code} dibuat! Bagikan kode ini ke teman.`;
         setPartyNotice({ type: 'success', text: msg });
         showToast(msg);
-      } catch (err: unknown) {
-        const errMsg = err instanceof Error ? err.message : 'Gagal membuat kelompok.';
-        setPartyNotice({ type: 'error', text: errMsg });
-        showToast(errMsg);
-      } finally {
-        setPartyBusy(false);
+        return;
       }
-      return;
-    }
 
-    // 2. WebSocket party for classroom accounts on WS-enabled server
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      setPartyBusy(true);
-      wsRef.current.send(JSON.stringify({ type: 'party:create' }));
-      setTimeout(() => setPartyBusy(false), 1200);
-      return;
-    }
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'party:create' }));
+        setTimeout(() => setPartyBusy(false), 1200);
+        return;
+      }
 
-    // 3. HTTP Postgres party fallback for classroom accounts on serverless/HTTP hosts
-    setPartyBusy(true);
-    try {
+      // HTTP Postgres party fallback only if user has an active backend session token
+      const activeToken = await getActiveToken();
+      if (!activeToken) {
+        setPartyNeedsGoogle(true);
+        const msg = anonDisabled
+          ? 'Agar akun tanpa Google bisa membuat kode kelompok langsung lewat database Firebase, aktifkan menu "Anonymous" di Firebase Authentication > Sign-in method (atau hubungkan Akun Google sementara).'
+          : 'Koneksi database kelompok belum siap. Coba muat ulang atau aktifkan login Anonymous di Firebase Console.';
+        setPartyNotice({ type: 'error', text: msg });
+        showToast(msg);
+        return;
+      }
+
       const res = await apiFetch<{ party: PartyState }>('/api/multiplayer/party/create', {
         method: 'POST',
         body: JSON.stringify({ islandSlug }),
@@ -2045,9 +2182,20 @@ export function GamePlayView({
       showToast(msg);
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : '';
-      const errMsg = raw.includes('Database server belum terhubung') || raw.includes('(503)')
-        ? 'Masuk dengan akun Google agar fitur Buat Kode Kelompok berfungsi di perangkat ini.'
-        : raw || 'Gagal membuat kode kelompok.';
+      const serverBlocked =
+        isApiUnavailableError(err) ||
+        raw.includes('(401)') ||
+        raw.includes('Autentikasi') ||
+        raw.includes('Sesi tidak valid') ||
+        raw.includes('Anonymous');
+      if (serverBlocked) {
+        setPartyNeedsGoogle(true);
+      }
+      const errMsg = raw.includes('Anonymous')
+        ? raw
+        : serverBlocked
+          ? 'Server database belum aktif dan login Anonymous di Firebase belum dinyalakan. Aktifkan "Anonymous" di Firebase Console agar akun tanpa Google bisa membuat kode kelompok.'
+          : raw || 'Gagal membuat kode kelompok.';
       setPartyNotice({ type: 'error', text: errMsg });
       showToast(errMsg);
     } finally {
@@ -2057,21 +2205,41 @@ export function GamePlayView({
 
   const handleJoinParty = async () => {
     setPartyNotice(null);
+    setPartyNeedsGoogle(false);
     const cleanedCode = partyInput.trim().toUpperCase();
     if (!cleanedCode) {
       setPartyNotice({ type: 'error', text: 'Masukkan kode kelompok terlebih dahulu (contoh: TIM-123).' });
       return;
     }
     const myName = user.avatarConfig?.characterName || user.displayName || 'Petualang';
-    const mySlotId =
-      wsMyUserId && wsMyUserId > 0
-        ? wsMyUserId
-        : computeStableSlotId(auth.currentUser?.uid || user.uid, user.id > 0 ? user.id : undefined);
 
-    if (auth.currentUser?.emailVerified) {
-      setPartyBusy(true);
-      try {
+    setPartyBusy(true);
+    try {
+      await auth.authStateReady().catch(() => {});
+
+      if (wsRef.current?.readyState === WebSocket.OPEN && !hasFirebaseMpAuth(auth.currentUser)) {
+        wsRef.current.send(JSON.stringify({ type: 'party:join', code: cleanedCode }));
+        setTimeout(() => setPartyBusy(false), 1200);
+        return;
+      }
+
+      let fbActive = hasFirebaseMpAuth(auth.currentUser);
+      let anonDisabled = isAnonymousProviderDisabled();
+      if (!fbActive) {
+        const anon = await ensureAnonymousFirebaseSession();
+        fbActive = Boolean(anon.user);
+        anonDisabled = anon.disabled;
+      }
+
+      if (fbActive) {
+        if (mpModeRef.current !== 'ws') {
+          setMpMode('firestore');
+        }
         const code = await joinMpParty(cleanedCode);
+        const fbSlotId =
+          wsMyUserId && wsMyUserId > 0
+            ? wsMyUserId
+            : computeStableSlotId(auth.currentUser?.uid || user.uid, user.id > 0 ? user.id : undefined);
         setFsPartyCode(code);
         fsPartyCodeRef.current = code;
         setHttpPartyCode(null);
@@ -2079,32 +2247,33 @@ export function GamePlayView({
         setParty({
           code,
           islandSlug,
-          memberIds: [mySlotId],
-          members: [{ userId: mySlotId, characterName: myName, level: user.level }],
+          memberIds: [fbSlotId],
+          members: [{ userId: fbSlotId, characterName: myName, level: user.level }],
         });
         fsTriggerSyncRef.current?.(true);
         const msg = `Berhasil bergabung ke Kelompok ${code}!`;
         setPartyNotice({ type: 'success', text: msg });
         showToast(msg);
-      } catch (err: unknown) {
-        const errMsg = err instanceof Error ? err.message : 'Gagal bergabung ke kelompok.';
-        setPartyNotice({ type: 'error', text: errMsg });
-        showToast(errMsg);
-      } finally {
-        setPartyBusy(false);
+        return;
       }
-      return;
-    }
 
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      setPartyBusy(true);
-      wsRef.current.send(JSON.stringify({ type: 'party:join', code: cleanedCode }));
-      setTimeout(() => setPartyBusy(false), 1200);
-      return;
-    }
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'party:join', code: cleanedCode }));
+        setTimeout(() => setPartyBusy(false), 1200);
+        return;
+      }
 
-    setPartyBusy(true);
-    try {
+      const activeToken = await getActiveToken();
+      if (!activeToken) {
+        setPartyNeedsGoogle(true);
+        const msg = anonDisabled
+          ? 'Agar akun tanpa Google bisa bergabung ke kelompok lewat database Firebase, aktifkan menu "Anonymous" di Firebase Authentication > Sign-in method (atau hubungkan Akun Google sementara).'
+          : 'Koneksi database kelompok belum siap. Coba muat ulang atau aktifkan login Anonymous di Firebase Console.';
+        setPartyNotice({ type: 'error', text: msg });
+        showToast(msg);
+        return;
+      }
+
       const res = await apiFetch<{ party: PartyState & { inviteSeq?: number } }>(
         '/api/multiplayer/party/join',
         {
@@ -2121,9 +2290,20 @@ export function GamePlayView({
       showToast(msg);
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : '';
-      const errMsg = raw.includes('Database server belum terhubung') || raw.includes('(503)')
-        ? 'Masuk dengan akun Google agar dapat bergabung ke Kelompok Belajar.'
-        : raw || 'Gagal bergabung ke kelompok.';
+      const serverBlocked =
+        isApiUnavailableError(err) ||
+        raw.includes('(401)') ||
+        raw.includes('Autentikasi') ||
+        raw.includes('Sesi tidak valid') ||
+        raw.includes('Anonymous');
+      if (serverBlocked) {
+        setPartyNeedsGoogle(true);
+      }
+      const errMsg = raw.includes('Anonymous')
+        ? raw
+        : serverBlocked
+          ? 'Server database belum aktif dan login Anonymous di Firebase belum dinyalakan. Aktifkan "Anonymous" di Firebase Console agar akun tanpa Google bisa bergabung ke kelompok.'
+          : raw || 'Gagal bergabung ke kelompok.';
       setPartyNotice({ type: 'error', text: errMsg });
       showToast(errMsg);
     } finally {
@@ -2133,7 +2313,8 @@ export function GamePlayView({
 
   const handleLeaveParty = async () => {
     setPartyNotice(null);
-    if (fsPartyCode && auth.currentUser?.emailVerified) {
+    await auth.authStateReady().catch(() => {});
+    if (fsPartyCode && hasFirebaseMpAuth(auth.currentUser)) {
       setPartyBusy(true);
       try {
         await leaveMpParty(fsPartyCode);
@@ -2171,8 +2352,9 @@ export function GamePlayView({
 
   const handleInvitePartyQuest = async (questTitle: string) => {
     setPartyNotice(null);
+    await auth.authStateReady().catch(() => {});
     const activeCode = fsPartyCode || party?.code;
-    if (fsPartyCode && auth.currentUser?.emailVerified) {
+    if (fsPartyCode && hasFirebaseMpAuth(auth.currentUser)) {
       const fromName = user.avatarConfig?.characterName || user.displayName || 'Teman';
       const ok = await sendMpPartyChallenge(fsPartyCode, questTitle, fromName, islandSlug);
       const msg = ok
@@ -4043,15 +4225,66 @@ export function GamePlayView({
 
             {partyNotice && (
               <div
-                className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+                className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold space-y-2 ${
                   partyNotice.type === 'error'
                     ? 'border-rose-200 bg-rose-50 text-rose-700'
                     : 'border-emerald-200 bg-emerald-50 text-emerald-800'
                 }`}
               >
-                {partyNotice.text}
+                <div>{partyNotice.text}</div>
+                {partyNeedsGoogle && !hasFirebaseMpAuth(auth.currentUser) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
+                    >
+                      Buka Pengaturan Anonymous Firebase
+                    </a>
+                    <button
+                      type="button"
+                      disabled={partyBusy}
+                      onClick={() => void handleConnectGoogleForParty()}
+                      className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      Atau Hubungkan Akun Google
+                    </button>
+                  </div>
+                )}
               </div>
             )}
+
+            {!party &&
+              !partyNotice &&
+              !hasFirebaseMpAuth(auth.currentUser) &&
+              wsRef.current?.readyState !== WebSocket.OPEN &&
+              isAnonymousProviderDisabled() && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Login Anonymous di Firebase belum diaktifkan. Aktifkan di Firebase Console agar
+                    akun tanpa Google langsung terhubung, atau hubungkan Akun Google sementara.
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <a
+                      href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
+                    >
+                      Pengaturan Firebase
+                    </a>
+                    <button
+                      type="button"
+                      disabled={partyBusy}
+                      onClick={() => void handleConnectGoogleForParty()}
+                      className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      Hubungkan Google
+                    </button>
+                  </div>
+                </div>
+              )}
 
             {party ? (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-3">

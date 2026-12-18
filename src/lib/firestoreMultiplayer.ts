@@ -14,8 +14,15 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import type { AvatarConfig, PartyState, RoomPlayer } from '../types/game';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import type { AvatarConfig, PartyState, RoomPlayer, UserProfile } from '../types/game';
+import {
+  auth,
+  db,
+  ensureAnonymousFirebaseSession,
+  handleFirestoreError,
+  hasFirebaseMpAuth,
+  OperationType,
+} from './firebase';
 
 export const FIRESTORE_MP_MAX_PLAYERS = 20;
 const STALE_PRESENCE_MS = 28000;
@@ -114,17 +121,20 @@ function captureFirestoreContext(error: unknown, op: OperationType, path: string
   }
 }
 
-async function getVerifiedGoogleUser() {
+async function getSignedInMpUser(allowAnonAutoSignIn = true) {
   try {
     await auth.authStateReady();
   } catch {
     // ignore
   }
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) {
-    return null;
+  if (hasFirebaseMpAuth(auth.currentUser)) {
+    return { user: auth.currentUser!, anonDisabled: false };
   }
-  return fbUser;
+  if (!allowAnonAutoSignIn) {
+    return { user: null, anonDisabled: false };
+  }
+  const anon = await ensureAnonymousFirebaseSession();
+  return { user: anon.user, anonDisabled: anon.disabled };
 }
 
 export interface MpPresenceInput {
@@ -148,7 +158,7 @@ export interface MpPresenceInput {
 
 export async function writeMpPresence(input: MpPresenceInput): Promise<boolean> {
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified || fbUser.uid !== input.uid) {
+  if (!hasFirebaseMpAuth(fbUser) || !fbUser || fbUser.uid !== input.uid) {
     return false;
   }
   const safeUid = fbUser.uid;
@@ -190,7 +200,7 @@ export async function writeMpPresence(input: MpPresenceInput): Promise<boolean> 
 
 export async function deleteMpPresence(uid: string): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified || fbUser.uid !== uid) return;
+  if (!hasFirebaseMpAuth(fbUser) || !fbUser || fbUser.uid !== uid) return;
   try {
     await deleteDoc(doc(db, 'mp_presence', uid));
   } catch {
@@ -281,7 +291,7 @@ export async function fetchMpIslandCounts(): Promise<Record<string, number>> {
   for (const slug of ALLOWED_ISLANDS) counts[slug] = 0;
 
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) return counts;
+  if (!hasFirebaseMpAuth(fbUser)) return counts;
 
   try {
     const snap = await getDocs(query(collection(db, 'mp_presence'), limit(80)));
@@ -308,9 +318,13 @@ function generatePartyCode(): string {
 }
 
 export async function createMpParty(islandSlug: string): Promise<string> {
-  const fbUser = await getVerifiedGoogleUser();
+  const { user: fbUser, anonDisabled } = await getSignedInMpUser(true);
   if (!fbUser) {
-    throw new Error('Silakan masuk dengan akun Google terverifikasi untuk membuat kelompok.');
+    throw new Error(
+      anonDisabled
+        ? 'Login Anonim di Firebase belum diaktifkan. Aktifkan "Anonymous" di Firebase Authentication > Sign-in method agar akun tanpa Google bisa membuat kode kelompok.'
+        : 'Sesi Firebase belum aktif. Periksa koneksi internet Anda lalu coba lagi.',
+    );
   }
   const safeSlug = sanitizeMpIslandSlug(islandSlug);
 
@@ -349,9 +363,13 @@ export async function createMpParty(islandSlug: string): Promise<string> {
 }
 
 export async function joinMpParty(rawCode: string): Promise<string> {
-  const fbUser = await getVerifiedGoogleUser();
+  const { user: fbUser, anonDisabled } = await getSignedInMpUser(true);
   if (!fbUser) {
-    throw new Error('Silakan masuk dengan akun Google terverifikasi untuk bergabung kelompok.');
+    throw new Error(
+      anonDisabled
+        ? 'Login Anonim di Firebase belum diaktifkan. Aktifkan "Anonymous" di Firebase Authentication > Sign-in method agar akun tanpa Google bisa bergabung ke kelompok.'
+        : 'Sesi Firebase belum aktif. Periksa koneksi internet Anda lalu coba lagi.',
+    );
   }
   const code = String(rawCode || '').trim().toUpperCase();
   if (!/^TIM-[0-9]{3}$/.test(code)) {
@@ -393,7 +411,7 @@ export async function joinMpParty(rawCode: string): Promise<string> {
 }
 
 export async function leaveMpParty(code: string): Promise<void> {
-  const fbUser = await getVerifiedGoogleUser();
+  const { user: fbUser } = await getSignedInMpUser(false);
   if (!fbUser || !code) return;
   const normalized = code.trim().toUpperCase();
   if (!/^TIM-[0-9]{3}$/.test(normalized)) return;
@@ -428,7 +446,7 @@ export async function sendMpPartyChallenge(
   fromName: string,
   islandSlug: string,
 ): Promise<boolean> {
-  const fbUser = await getVerifiedGoogleUser();
+  const { user: fbUser } = await getSignedInMpUser(false);
   if (!fbUser || !code) return false;
   const normalized = code.trim().toUpperCase();
   if (!/^TIM-[0-9]{3}$/.test(normalized)) return false;
@@ -559,4 +577,91 @@ export function subscribeMpParty(
     active = false;
     unsub();
   };
+}
+
+export async function saveFirestorePlayerSave(
+  user: UserProfile,
+  completedStationsByIsland: Record<string, string[]>,
+): Promise<boolean> {
+  const fbUser = auth.currentUser;
+  if (!hasFirebaseMpAuth(fbUser) || !fbUser) {
+    return false;
+  }
+  const safeStations: Record<string, string[]> = {};
+  for (const [slug, list] of Object.entries(completedStationsByIsland || {}).slice(0, 20)) {
+    if (!ALLOWED_ISLANDS.has(slug) || !Array.isArray(list)) continue;
+    safeStations[slug] = list.slice(0, 24).map((s) => String(s).slice(0, 32));
+  }
+  const payload = {
+    uid: fbUser.uid,
+    displayName: String(user.displayName || 'Petualang').trim().slice(0, 60) || 'Petualang',
+    gradeLevel: Math.round(clamp(user.gradeLevel, 1, 12)),
+    currentIsland: sanitizeMpIslandSlug(user.currentIsland),
+    xp: Math.round(clamp(user.xp, 0, 10000000)),
+    coins: Math.round(clamp(user.coins, 0, 10000000)),
+    level: Math.round(clamp(user.level, 1, 20)),
+    hearts: Math.round(clamp(user.hearts, 0, 20)),
+    collectedKeys: Array.isArray(user.collectedKeys)
+      ? user.collectedKeys.slice(0, 30).map((v) => String(v).slice(0, 40))
+      : [],
+    badges: Array.isArray(user.badges)
+      ? user.badges.slice(0, 50).map((v) => String(v).slice(0, 40))
+      : [],
+    unlockedAccessories: Array.isArray(user.unlockedAccessories)
+      ? user.unlockedAccessories.slice(0, 30).map((v) => String(v).slice(0, 40))
+      : ['none', 'backpack', 'glasses'],
+    avatarConfig: sanitizeAvatarForMp(user.avatarConfig),
+    completedStationsByIsland: safeStations,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'player_saves', fbUser.uid), payload);
+    return true;
+  } catch (error) {
+    captureFirestoreContext(error, OperationType.WRITE, `player_saves/${fbUser.uid}`);
+    return false;
+  }
+}
+
+export async function loadFirestorePlayerSave(): Promise<{
+  xp?: number;
+  coins?: number;
+  level?: number;
+  hearts?: number;
+  currentIsland?: string;
+  collectedKeys?: string[];
+  badges?: string[];
+  unlockedAccessories?: string[];
+  avatarConfig?: AvatarConfig | null;
+  completedStationsByIsland?: Record<string, string[]>;
+} | null> {
+  const fbUser = auth.currentUser;
+  if (!hasFirebaseMpAuth(fbUser) || !fbUser) {
+    return null;
+  }
+  try {
+    const snap = await getDoc(doc(db, 'player_saves', fbUser.uid));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      xp: typeof d.xp === 'number' ? d.xp : undefined,
+      coins: typeof d.coins === 'number' ? d.coins : undefined,
+      level: typeof d.level === 'number' ? d.level : undefined,
+      hearts: typeof d.hearts === 'number' ? d.hearts : undefined,
+      currentIsland: typeof d.currentIsland === 'string' ? d.currentIsland : undefined,
+      collectedKeys: Array.isArray(d.collectedKeys) ? d.collectedKeys.map(String) : undefined,
+      badges: Array.isArray(d.badges) ? d.badges.map(String) : undefined,
+      unlockedAccessories: Array.isArray(d.unlockedAccessories)
+        ? d.unlockedAccessories.map(String)
+        : undefined,
+      avatarConfig: (d.avatarConfig as AvatarConfig | null) ?? undefined,
+      completedStationsByIsland:
+        d.completedStationsByIsland && typeof d.completedStationsByIsland === 'object'
+          ? (d.completedStationsByIsland as Record<string, string[]>)
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
 }

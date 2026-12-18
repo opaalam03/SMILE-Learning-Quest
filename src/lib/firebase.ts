@@ -1,5 +1,10 @@
 import { initializeApp, getApps } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInAnonymously,
+  type User as FirebaseUser,
+} from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -33,6 +38,59 @@ googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+
+let anonSignInPromise: Promise<{ user: FirebaseUser | null; disabled: boolean }> | null = null;
+let anonProviderDisabled = false;
+
+export function hasFirebaseMpAuth(fbUser: FirebaseUser | null): boolean {
+  return Boolean(fbUser && (fbUser.isAnonymous || fbUser.emailVerified));
+}
+
+export function isAnonymousProviderDisabled(): boolean {
+  return anonProviderDisabled;
+}
+
+export async function ensureAnonymousFirebaseSession(): Promise<{
+  user: FirebaseUser | null;
+  disabled: boolean;
+}> {
+  try {
+    await auth.authStateReady();
+  } catch {
+    // ignore
+  }
+  if (hasFirebaseMpAuth(auth.currentUser)) {
+    return { user: auth.currentUser, disabled: false };
+  }
+  if (anonProviderDisabled) {
+    return { user: null, disabled: true };
+  }
+  if (anonSignInPromise) {
+    return anonSignInPromise;
+  }
+
+  anonSignInPromise = (async () => {
+    try {
+      const cred = await signInAnonymously(auth);
+      anonProviderDisabled = false;
+      return { user: cred.user, disabled: false };
+    } catch (err: unknown) {
+      const code = String((err as { code?: unknown })?.code || '');
+      if (
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/admin-restricted-operation'
+      ) {
+        anonProviderDisabled = true;
+        return { user: null, disabled: true };
+      }
+      return { user: null, disabled: false };
+    } finally {
+      anonSignInPromise = null;
+    }
+  })();
+
+  return anonSignInPromise;
+}
 
 export enum OperationType {
   CREATE = 'create',
