@@ -177,4 +177,9 @@ export interface PartyState {
   code: string;
   islandSlug: string;
   memberIds: number[];
+  members?: Array<{
+    userId: number;
+    characterName: string;
+    level: number;
+  }>;
 }

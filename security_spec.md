@@ -13,14 +13,23 @@
   - Owner may `create`/`update` ONLY in an atomic batch/transaction alongside redeeming a valid `topup_codes/{activatedCode}` document (`getAfter` verifies `status == 'active'` and `redeemedByUid == request.auth.uid`).
   - Admin may `create`/`update`/`delete`.
 - `/admins/{adminUid}`: Admin allowlist documents. Only existing Admins may read/write; `isOwner(adminUid)` may read own doc.
+- `/mp_presence/{playerId}`: Real-time 3D multiplayer presence & avatar state per verified player (NO PII/email/phone).
+  - Verified signed-in users (`email_verified == true`) may `read` (`get`, `list`) active players in islands.
+  - Only the owner (`request.auth.uid == playerId`) may `create`/`update` their own presence with strict field allow-lists, bounded coordinates, allowed island slugs, and `updatedAt == request.time`.
+  - Owner or Admin may `delete`.
+- `/mp_parties/{partyCode}`: Collaborative study groups (`TIM-XXX`, max 4 players).
+  - Verified signed-in users may `get` a party by exact `TIM-XXX` code (`list` denied to prevent enumeration).
+  - Verified signed-in users may `create` a party starting with only themselves (`memberUids == [request.auth.uid]`).
+  - Action-based `update`: Join (add self while size < 4), Leave (remove self while >= 2 members), or Challenge/Island sync (existing member only).
+  - Leader, sole remaining member, or Admin may `delete`.
 
 ## Eight-Pillar Invariants
 1. Default-deny catch-all (`match /{document=**} { allow read, write: if false; }`).
 2. Strict `request.auth != null` on every path; `email_verified == true` for all user-facing writes and Admin checks.
 3. No client-supplied `isAdmin` or `status == 'active'` escalation on create.
-4. `allow list` on `topup_reports` checks `isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid)`; `allow list` on `topup_codes` restricted to `isAdmin()`.
+4. `allow list` on `topup_reports` checks `isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid)`; `allow list` on `topup_codes` restricted to `isAdmin()`. `allow list` on `mp_parties` is `false`.
 5. Atomic single-use code redemption verified with `getAfter()` on `user_unlocks`.
-6. Strict field allow-lists (`hasAll`, `hasOnly`, `affectedKeys().hasOnly`) and bounded sizes (QRIS image <= 350000 chars).
+6. Strict field allow-lists (`hasAll`, `hasOnly`, `affectedKeys().hasOnly`) and bounded sizes (QRIS image <= 350000 chars, bounded multiplayer strings/coordinates).
 7. Server-verified `request.time` timestamps.
 
 ## Dirty Dozen Verification Cases
@@ -36,3 +45,6 @@
 10. Unverified email trying to redeem code -> DENY.
 11. Player listing another player's `topup_reports` -> DENY.
 12. Non-admin adding themselves to `admins/{uid}` -> DENY.
+13. Player overwriting another player's `/mp_presence/{otherUid}` -> DENY.
+14. Non-member sending quest challenge or joining a 4/4 full `/mp_parties/{partyCode}` -> DENY.
+15. Enumeration `list` on `/mp_parties` -> DENY.

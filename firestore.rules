@@ -33,6 +33,14 @@ service cloud.firestore {
         !id.matches('.*[/\\\\].*');
     }
 
+    function isAllowedIsland(slug) {
+      return slug in [
+        'smile-central', 'english-island', 'literacy-island', 'numeracy-island',
+        'hots-island', 'life-skill-island', 'harmony-island', 'master-island',
+        'innovation-island', 'summit-island', 'bonus-sky-arena', 'bonus-galaxy-festival'
+      ];
+    }
+
     function isValidQrisSettings(data) {
       return data.keys().hasAll([
           'danaAccountName', 'danaNumber', 'nominalText', 'nominalAmount',
@@ -149,6 +157,130 @@ service cloud.firestore {
         data.activatedAt == request.time;
     }
 
+    function isValidWaDispatch(data) {
+      return data.keys().hasAll(['assignedCode', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['assignedCode', 'status', 'updatedAt']) &&
+        data.assignedCode is string && data.assignedCode.size() >= 8 && data.assignedCode.size() <= 32 &&
+        data.status in ['ready_to_send', 'active'] &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidMpAvatarConfig(cfg) {
+      return cfg is map &&
+        cfg.keys().hasAll([
+          'gender', 'hairStyle', 'hairColor', 'shirtColor',
+          'pantsColor', 'skinColor', 'accessory', 'characterName'
+        ]) &&
+        cfg.keys().hasOnly([
+          'gender', 'hairStyle', 'hairColor', 'shirtColor',
+          'pantsColor', 'shoeColor', 'skinColor', 'accessory', 'characterName'
+        ]) &&
+        cfg.gender in ['male', 'female'] &&
+        cfg.hairStyle in ['short', 'spiky', 'bob', 'ponytail', 'long', 'bald'] &&
+        cfg.hairColor is string && cfg.hairColor.size() >= 3 && cfg.hairColor.size() <= 24 &&
+        cfg.shirtColor is string && cfg.shirtColor.size() >= 3 && cfg.shirtColor.size() <= 24 &&
+        cfg.pantsColor is string && cfg.pantsColor.size() >= 3 && cfg.pantsColor.size() <= 24 &&
+        (!('shoeColor' in cfg) || (cfg.shoeColor is string && cfg.shoeColor.size() <= 24)) &&
+        cfg.skinColor is string && cfg.skinColor.size() >= 3 && cfg.skinColor.size() <= 24 &&
+        cfg.accessory in ['none', 'backpack', 'glasses', 'explorer_hat', 'headphones'] &&
+        cfg.characterName is string && cfg.characterName.size() >= 1 && cfg.characterName.size() <= 60;
+    }
+
+    function isValidMpPresence(data, playerId) {
+      return data.keys().hasAll([
+          'uid', 'slotId', 'characterName', 'gradeLevel', 'level', 'xp',
+          'avatarConfig', 'islandSlug', 'x', 'y', 'z', 'ry', 'animState',
+          'partyCode', 'lastEmote', 'lastEmoteAtMs', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'slotId', 'characterName', 'gradeLevel', 'level', 'xp',
+          'avatarConfig', 'islandSlug', 'x', 'y', 'z', 'ry', 'animState',
+          'partyCode', 'lastEmote', 'lastEmoteAtMs', 'updatedAt'
+        ]) &&
+        data.uid == playerId &&
+        data.slotId is int && data.slotId >= 1 && data.slotId <= 2147483647 &&
+        data.characterName is string && data.characterName.size() >= 1 && data.characterName.size() <= 60 &&
+        data.gradeLevel is int && data.gradeLevel >= 1 && data.gradeLevel <= 12 &&
+        data.level is int && data.level >= 1 && data.level <= 20 &&
+        data.xp is int && data.xp >= 0 && data.xp <= 10000000 &&
+        (data.avatarConfig == null || isValidMpAvatarConfig(data.avatarConfig)) &&
+        data.islandSlug is string && isAllowedIsland(data.islandSlug) &&
+        data.x is number && data.x >= -200 && data.x <= 200 &&
+        data.y is number && data.y >= -20 && data.y <= 100 &&
+        data.z is number && data.z >= -200 && data.z <= 200 &&
+        data.ry is number && data.ry >= -20 && data.ry <= 20 &&
+        data.animState in ['idle', 'walk', 'run', 'jump'] &&
+        data.partyCode is string && data.partyCode.size() <= 16 &&
+        data.lastEmote is string && data.lastEmote.size() <= 24 &&
+        data.lastEmoteAtMs is int && data.lastEmoteAtMs >= 0 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidMpPartyCreate(data, partyCode) {
+      return data.keys().hasAll([
+          'code', 'islandSlug', 'leaderUid', 'memberUids',
+          'inviteQuestTitle', 'inviteFromName', 'inviteSeq', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'islandSlug', 'leaderUid', 'memberUids',
+          'inviteQuestTitle', 'inviteFromName', 'inviteSeq', 'createdAt', 'updatedAt'
+        ]) &&
+        data.code == partyCode &&
+        data.islandSlug is string && isAllowedIsland(data.islandSlug) &&
+        data.leaderUid == request.auth.uid &&
+        data.memberUids is list && data.memberUids.size() == 1 && data.memberUids[0] == request.auth.uid &&
+        data.inviteQuestTitle == '' &&
+        data.inviteFromName == '' &&
+        data.inviteSeq == 0 &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidMpPartyJoin() {
+      return !(request.auth.uid in resource.data.memberUids) &&
+        resource.data.memberUids.size() >= 1 &&
+        resource.data.memberUids.size() < 4 &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+        request.resource.data.memberUids is list &&
+        request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1 &&
+        request.resource.data.memberUids.hasAll(resource.data.memberUids) &&
+        request.auth.uid in request.resource.data.memberUids &&
+        request.resource.data.updatedAt == request.time;
+    }
+
+    function isValidMpPartyLeave() {
+      return request.auth.uid in resource.data.memberUids &&
+        resource.data.memberUids.size() >= 2 &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'leaderUid', 'updatedAt']) &&
+        request.resource.data.memberUids is list &&
+        request.resource.data.memberUids.size() == resource.data.memberUids.size() - 1 &&
+        !(request.auth.uid in request.resource.data.memberUids) &&
+        resource.data.memberUids.hasAll(request.resource.data.memberUids) &&
+        request.resource.data.leaderUid is string &&
+        request.resource.data.leaderUid.size() >= 1 &&
+        request.resource.data.leaderUid.size() <= 128 &&
+        request.resource.data.leaderUid in request.resource.data.memberUids &&
+        request.resource.data.updatedAt == request.time;
+    }
+
+    function isValidMpPartyChallenge() {
+      return request.auth.uid in resource.data.memberUids &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'inviteQuestTitle', 'inviteFromName', 'inviteSeq', 'islandSlug', 'updatedAt'
+        ]) &&
+        request.resource.data.inviteQuestTitle is string &&
+        request.resource.data.inviteQuestTitle.size() >= 1 &&
+        request.resource.data.inviteQuestTitle.size() <= 80 &&
+        request.resource.data.inviteFromName is string &&
+        request.resource.data.inviteFromName.size() >= 1 &&
+        request.resource.data.inviteFromName.size() <= 60 &&
+        request.resource.data.inviteSeq is int &&
+        request.resource.data.inviteSeq == resource.data.inviteSeq + 1 &&
+        request.resource.data.islandSlug is string &&
+        isAllowedIsland(request.resource.data.islandSlug) &&
+        request.resource.data.updatedAt == request.time;
+    }
+
     match /qris_settings/{settingId} {
       allow get: if isValidId(settingId);
       allow list: if isAdmin();
@@ -172,14 +304,6 @@ service cloud.firestore {
         isValidCodeRedemption(codeId)
       );
       allow delete: if isAdmin() && isValidId(codeId);
-    }
-
-    function isValidWaDispatch(data) {
-      return data.keys().hasAll(['assignedCode', 'status', 'updatedAt']) &&
-        data.keys().hasOnly(['assignedCode', 'status', 'updatedAt']) &&
-        data.assignedCode is string && data.assignedCode.size() >= 8 && data.assignedCode.size() <= 32 &&
-        data.status in ['ready_to_send', 'active'] &&
-        data.updatedAt == request.time;
     }
 
     match /topup_reports/{reportId} {
@@ -233,9 +357,48 @@ service cloud.firestore {
         request.resource.data.keys().hasAll(['email', 'role', 'createdAt']) &&
         request.resource.data.keys().hasOnly(['email', 'role', 'createdAt']) &&
         request.resource.data.email is string &&
+        request.resource.data.email.size() <= 128 &&
         request.resource.data.role == 'admin' &&
         request.resource.data.createdAt == request.time;
       allow delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    match /mp_presence/{playerId} {
+      allow get: if isVerifiedEmail() && isValidId(playerId);
+      allow list: if isVerifiedEmail();
+      allow create, update: if isVerifiedEmail() &&
+        isValidId(playerId) &&
+        isOwner(playerId) &&
+        isValidMpPresence(request.resource.data, playerId);
+      allow delete: if isVerifiedEmail() &&
+        isValidId(playerId) &&
+        (isOwner(playerId) || isAdmin());
+    }
+
+    match /mp_parties/{partyCode} {
+      allow get: if isVerifiedEmail() &&
+        isValidId(partyCode) &&
+        partyCode.matches('^TIM-[0-9]{3}$');
+      allow list: if false;
+      allow create: if isVerifiedEmail() &&
+        isValidId(partyCode) &&
+        partyCode.matches('^TIM-[0-9]{3}$') &&
+        isValidMpPartyCreate(request.resource.data, partyCode);
+      allow update: if isVerifiedEmail() &&
+        isValidId(partyCode) &&
+        partyCode.matches('^TIM-[0-9]{3}$') && (
+          isValidMpPartyJoin() ||
+          isValidMpPartyLeave() ||
+          isValidMpPartyChallenge() ||
+          isAdmin()
+        );
+      allow delete: if isVerifiedEmail() &&
+        isValidId(partyCode) &&
+        partyCode.matches('^TIM-[0-9]{3}$') && (
+          isAdmin() ||
+          resource.data.leaderUid == request.auth.uid ||
+          (request.auth.uid in resource.data.memberUids && resource.data.memberUids.size() <= 1)
+        );
     }
 
     match /test/{docId} {

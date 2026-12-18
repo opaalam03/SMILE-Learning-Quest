@@ -258,6 +258,76 @@
         }
       },
       "required": ["assignedCode", "status", "updatedAt"]
+    },
+    "MpPresence": {
+      "title": "MpPresence",
+      "description": "Status posisi, animasi, emote, dan avatar pemain aktif di dunia 3D real-time tanpa PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "slotId": { "type": "integer" },
+        "characterName": { "type": "string" },
+        "gradeLevel": { "type": "integer" },
+        "level": { "type": "integer" },
+        "xp": { "type": "integer" },
+        "avatarConfig": { "type": "object" },
+        "islandSlug": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" },
+        "ry": { "type": "number" },
+        "animState": { "type": "string", "enum": ["idle", "walk", "run", "jump"] },
+        "partyCode": { "type": "string" },
+        "lastEmote": { "type": "string" },
+        "lastEmoteAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "slotId",
+        "characterName",
+        "gradeLevel",
+        "level",
+        "xp",
+        "avatarConfig",
+        "islandSlug",
+        "x",
+        "y",
+        "z",
+        "ry",
+        "animState",
+        "partyCode",
+        "lastEmote",
+        "lastEmoteAtMs",
+        "updatedAt"
+      ]
+    },
+    "MpParty": {
+      "title": "MpParty",
+      "description": "Kelompok belajar multiplayer maksimal 4 pemain dengan kode TIM-XXX.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "islandSlug": { "type": "string" },
+        "leaderUid": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "inviteQuestTitle": { "type": "string" },
+        "inviteFromName": { "type": "string" },
+        "inviteSeq": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "islandSlug",
+        "leaderUid",
+        "memberUids",
+        "inviteQuestTitle",
+        "inviteFromName",
+        "inviteSeq",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "auth": {
@@ -299,6 +369,18 @@
         "$ref": "#/entities/WaDispatch"
       },
       "description": "Saluran sinkronisasi kode aktivasi otomatis tanpa PII berbasis hash SHA-256 WA."
+    },
+    "/mp_presence/{playerId}": {
+      "schema": {
+        "$ref": "#/entities/MpPresence"
+      },
+      "description": "Kehadiran & posisi pemain 3D multiplayer real-time per pulau."
+    },
+    "/mp_parties/{partyCode}": {
+      "schema": {
+        "$ref": "#/entities/MpParty"
+      },
+      "description": "Kelompok belajar multiplayer maksimal 4 pemain berbasis kode TIM-XXX."
     }
   }
 }

@@ -570,8 +570,17 @@ export function BabylonWorldCanvas({
           entry.targetRy = rp.ry;
           entry.animState = rp.animState;
         }
-        entry.rig.root.position = Vector3.Lerp(entry.rig.root.position, entry.targetPos, 0.22);
-        entry.rig.root.rotation.y = entry.targetRy;
+        const lerpPosAlpha = Math.min(1, dt * 8);
+        const lerpRotAlpha = Math.min(1, dt * 10);
+        entry.rig.root.position = Vector3.Lerp(
+          entry.rig.root.position,
+          entry.targetPos,
+          lerpPosAlpha,
+        );
+        let diffRy = entry.targetRy - entry.rig.root.rotation.y;
+        while (diffRy > Math.PI) diffRy -= Math.PI * 2;
+        while (diffRy < -Math.PI) diffRy += Math.PI * 2;
+        entry.rig.root.rotation.y += diffRy * lerpRotAlpha;
         animateAvatarRig(entry.rig, entry.animState, dt);
       }
       for (const [uid, entry] of remoteMap.entries()) {
