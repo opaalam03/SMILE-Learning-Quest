@@ -4,13 +4,14 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   onSnapshot,
   query,
-  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import type { AvatarConfig, PartyState, RoomPlayer } from '../types/game';
@@ -111,6 +112,19 @@ function captureFirestoreContext(error: unknown, op: OperationType, path: string
   } catch {
     // Error is logged cleanly with authInfo + operationType + path
   }
+}
+
+async function getVerifiedGoogleUser() {
+  try {
+    await auth.authStateReady();
+  } catch {
+    // ignore
+  }
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) {
+    return null;
+  }
+  return fbUser;
 }
 
 export interface MpPresenceInput {
@@ -294,8 +308,8 @@ function generatePartyCode(): string {
 }
 
 export async function createMpParty(islandSlug: string): Promise<string> {
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) {
+  const fbUser = await getVerifiedGoogleUser();
+  if (!fbUser) {
     throw new Error('Silakan masuk dengan akun Google terverifikasi untuk membuat kelompok.');
   }
   const safeSlug = sanitizeMpIslandSlug(islandSlug);
@@ -304,34 +318,39 @@ export async function createMpParty(islandSlug: string): Promise<string> {
     const code = generatePartyCode();
     const partyRef = doc(db, 'mp_parties', code);
     try {
-      const created = await runTransaction(db, async (tx) => {
-        const snap = await tx.get(partyRef);
-        if (snap.exists()) return false;
-        tx.set(partyRef, {
-          code,
-          islandSlug: safeSlug,
-          leaderUid: fbUser.uid,
-          memberUids: [fbUser.uid],
-          inviteQuestTitle: '',
-          inviteFromName: '',
-          inviteSeq: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        return true;
+      const existing = await getDoc(partyRef);
+      if (existing.exists()) continue;
+
+      await setDoc(partyRef, {
+        code,
+        islandSlug: safeSlug,
+        leaderUid: fbUser.uid,
+        memberUids: [fbUser.uid],
+        inviteQuestTitle: '',
+        inviteFromName: '',
+        inviteSeq: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
-      if (created) return code;
+      return code;
     } catch (error) {
+      const msg = error instanceof Error ? error.message.toLowerCase() : '';
+      if (msg.includes('already exists') || msg.includes('permission')) {
+        // Collision on pre-existing code triggers permission denied on update vs create; retry new code first
+        if (attempt < 4 && !msg.includes('unauthenticated')) {
+          continue;
+        }
+      }
       captureFirestoreContext(error, OperationType.CREATE, `mp_parties/${code}`);
-      throw new Error('Gagal membuat kode kelompok belajar. Coba beberapa saat lagi.');
+      throw new Error('Gagal membuat kode kelompok belajar di Firestore. Coba lagi.');
     }
   }
   throw new Error('Gagal membuat kode kelompok unik. Silakan coba lagi.');
 }
 
 export async function joinMpParty(rawCode: string): Promise<string> {
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) {
+  const fbUser = await getVerifiedGoogleUser();
+  if (!fbUser) {
     throw new Error('Silakan masuk dengan akun Google terverifikasi untuk bergabung kelompok.');
   }
   const code = String(rawCode || '').trim().toUpperCase();
@@ -340,61 +359,64 @@ export async function joinMpParty(rawCode: string): Promise<string> {
   }
   const partyRef = doc(db, 'mp_parties', code);
   try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(partyRef);
-      if (!snap.exists()) {
-        throw new Error(`Kode kelompok ${code} tidak ditemukan.`);
-      }
-      const data = snap.data();
-      const members = Array.isArray(data.memberUids)
-        ? data.memberUids.map((v) => String(v))
-        : [];
-      if (members.includes(fbUser.uid)) return;
-      if (members.length >= 4) {
-        throw new Error('Kelompok sudah penuh (maksimal 4 pemain).');
-      }
-      tx.update(partyRef, {
-        memberUids: [...members, fbUser.uid],
-        updatedAt: serverTimestamp(),
-      });
+    const snap = await getDoc(partyRef);
+    if (!snap.exists()) {
+      throw new Error(`Kode kelompok ${code} tidak ditemukan atau sudah bubar.`);
+    }
+    const data = snap.data();
+    const members = Array.isArray(data.memberUids)
+      ? data.memberUids.map((v) => String(v))
+      : [];
+    if (members.includes(fbUser.uid)) {
+      return code;
+    }
+    if (members.length >= 4) {
+      throw new Error('Kelompok sudah penuh (maksimal 4 pemain).');
+    }
+    await updateDoc(partyRef, {
+      memberUids: [...members, fbUser.uid],
+      updatedAt: serverTimestamp(),
     });
     return code;
   } catch (error) {
-    if (error instanceof Error && (error.message.includes('TIM-') || error.message.includes('penuh') || error.message.includes('ditemukan'))) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('TIM-') ||
+        error.message.includes('penuh') ||
+        error.message.includes('ditemukan'))
+    ) {
       throw error;
     }
     captureFirestoreContext(error, OperationType.UPDATE, `mp_parties/${code}`);
-    throw new Error('Gagal bergabung ke kelompok belajar.');
+    throw new Error('Gagal bergabung ke kelompok belajar. Periksa kode dan coba lagi.');
   }
 }
 
 export async function leaveMpParty(code: string): Promise<void> {
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified || !code) return;
+  const fbUser = await getVerifiedGoogleUser();
+  if (!fbUser || !code) return;
   const normalized = code.trim().toUpperCase();
   if (!/^TIM-[0-9]{3}$/.test(normalized)) return;
 
   const partyRef = doc(db, 'mp_parties', normalized);
   try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(partyRef);
-      if (!snap.exists()) return;
-      const data = snap.data();
-      const members = Array.isArray(data.memberUids)
-        ? data.memberUids.map((v) => String(v))
-        : [];
-      if (!members.includes(fbUser.uid)) return;
-      const remaining = members.filter((m) => m !== fbUser.uid);
-      if (remaining.length === 0) {
-        tx.delete(partyRef);
-      } else {
-        tx.update(partyRef, {
-          memberUids: remaining,
-          leaderUid: remaining[0],
-          updatedAt: serverTimestamp(),
-        });
-      }
-    });
+    const snap = await getDoc(partyRef);
+    if (!snap.exists()) return;
+    const data = snap.data();
+    const members = Array.isArray(data.memberUids)
+      ? data.memberUids.map((v) => String(v))
+      : [];
+    if (!members.includes(fbUser.uid)) return;
+    const remaining = members.filter((m) => m !== fbUser.uid);
+    if (remaining.length === 0) {
+      await deleteDoc(partyRef);
+    } else {
+      await updateDoc(partyRef, {
+        memberUids: remaining,
+        leaderUid: remaining[0],
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     captureFirestoreContext(error, OperationType.UPDATE, `mp_parties/${normalized}`);
   }
@@ -406,8 +428,8 @@ export async function sendMpPartyChallenge(
   fromName: string,
   islandSlug: string,
 ): Promise<boolean> {
-  const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified || !code) return false;
+  const fbUser = await getVerifiedGoogleUser();
+  if (!fbUser || !code) return false;
   const normalized = code.trim().toUpperCase();
   if (!/^TIM-[0-9]{3}$/.test(normalized)) return false;
 
@@ -417,20 +439,12 @@ export async function sendMpPartyChallenge(
   const safeIsland = sanitizeMpIslandSlug(islandSlug);
 
   try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(partyRef);
-      if (!snap.exists()) {
-        throw new Error('Kelompok tidak lagi aktif.');
-      }
-      const data = snap.data();
-      const curSeq = Math.max(0, Math.round(Number(data.inviteSeq || 0)));
-      tx.update(partyRef, {
-        inviteQuestTitle: safeQuest,
-        inviteFromName: safeFrom,
-        inviteSeq: curSeq + 1,
-        islandSlug: safeIsland,
-        updatedAt: serverTimestamp(),
-      });
+    await updateDoc(partyRef, {
+      inviteQuestTitle: safeQuest,
+      inviteFromName: safeFrom,
+      inviteSeq: increment(1),
+      islandSlug: safeIsland,
+      updatedAt: serverTimestamp(),
     });
     return true;
   } catch (error) {

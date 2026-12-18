@@ -268,6 +268,11 @@ export function GamePlayView({
   const [party, setParty] = useState<PartyState | null>(null);
   const [partyInput, setPartyInput] = useState('');
   const [partyBusy, setPartyBusy] = useState(false);
+  const [partyNotice, setPartyNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null,
+  );
+  const [httpPartyCode, setHttpPartyCode] = useState<string | null>(null);
+  const httpPartyInviteSeqRef = useRef<number>(0);
   const [latestEmote, setLatestEmote] = useState<{ userId: number; text: string; seq: number } | null>(null);
   const emoteSeqRef = useRef(0);
 
@@ -1043,7 +1048,9 @@ export function GamePlayView({
               }
             }
             setRemotePlayers((msg.players as RoomPlayer[]) || []);
-            setParty((msg.party as PartyState | null) ?? null);
+            if (!fsPartyCodeRef.current) {
+              setParty((msg.party as PartyState | null) ?? null);
+            }
             if (msg.islandCounts && typeof msg.islandCounts === 'object') {
               setIslandCounts(msg.islandCounts as Record<string, number>);
             }
@@ -1128,13 +1135,24 @@ export function GamePlayView({
               seq: emoteSeqRef.current,
             });
           } else if (msg.type === 'party:updated') {
-            setParty((msg.party as PartyState | null) ?? null);
+            setPartyBusy(false);
+            const nextParty = (msg.party as PartyState | null) ?? null;
+            setParty(nextParty);
+            if (nextParty) {
+              setPartyNotice({
+                type: 'success',
+                text: `Kelompok ${nextParty.code} aktif! Bagikan kode ini ke teman sekelas.`,
+              });
+            }
           } else if (msg.type === 'party:challenge_ping') {
             showToast(
               `${String(msg.fromName)} mengajak kelompok mengerjakan: ${String(msg.questTitle)}`,
             );
           } else if (msg.type === 'error') {
-            showToast(String(msg.message || 'Terjadi kendala koneksi room.'));
+            setPartyBusy(false);
+            const errMsg = String(msg.message || 'Terjadi kendala koneksi room.');
+            setPartyNotice({ type: 'error', text: errMsg });
+            showToast(errMsg);
           }
         } catch {
           // ignore malformed frames
@@ -1363,33 +1381,91 @@ export function GamePlayView({
     };
   }, []);
 
-  // Subscribe to active Firestore study party (Kelompok Belajar TIM-XXX)
+  // Subscribe to active Firestore study party (works seamlessly across Vercel & AI Studio for Google users)
   useEffect(() => {
-    if (mpMode !== 'firestore' || !fsPartyCode) return;
-    const myFbUser = auth.currentUser;
-    if (!myFbUser || !myFbUser.emailVerified) return;
+    if (!fsPartyCode) return;
+    let unsub = () => {};
+    let active = true;
 
-    const unsub = subscribeMpParty(
-      fsPartyCode,
-      myFbUser.uid,
-      (nextParty) => {
-        if (!nextParty) {
-          setFsPartyCode(null);
-          setParty(null);
-          fsTriggerSyncRef.current?.(true);
-          return;
-        }
-        setParty(nextParty);
-      },
-      (invite) => {
-        showToast(`${invite.fromName} mengajak kelompok mengerjakan: ${invite.questTitle}`);
-      },
-    );
+    const attach = (fbU: typeof auth.currentUser) => {
+      unsub();
+      if (!active || !fbU || !fbU.emailVerified) return;
+      unsub = subscribeMpParty(
+        fsPartyCode,
+        fbU.uid,
+        (nextParty) => {
+          if (!active) return;
+          if (!nextParty) {
+            setFsPartyCode(null);
+            setParty(null);
+            fsTriggerSyncRef.current?.(true);
+            return;
+          }
+          setParty(nextParty);
+        },
+        (invite) => {
+          if (!active) return;
+          const msg = `${invite.fromName} mengajak kelompok mengerjakan: ${invite.questTitle}`;
+          setPartyNotice({ type: 'success', text: msg });
+          showToast(msg);
+        },
+      );
+    };
+
+    if (auth.currentUser?.emailVerified) {
+      attach(auth.currentUser);
+    }
+    const unsubAuth = onAuthStateChanged(auth, (fbU) => {
+      attach(fbU);
+    });
 
     return () => {
+      active = false;
+      unsubAuth();
       unsub();
     };
-  }, [mpMode, fsPartyCode, showToast]);
+  }, [fsPartyCode, showToast]);
+
+  // Poll active HTTP study party for classroom accounts when WebSocket is unavailable
+  useEffect(() => {
+    if (!httpPartyCode || fsPartyCode) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await apiFetch<{
+          party: (PartyState & { inviteSeq?: number; inviteFromName?: string; inviteQuestTitle?: string }) | null;
+        }>(`/api/multiplayer/party/state?code=${encodeURIComponent(httpPartyCode)}`);
+        if (cancelled) return;
+        if (!res.party) {
+          setHttpPartyCode(null);
+          setParty(null);
+          return;
+        }
+        setParty({
+          code: res.party.code,
+          islandSlug: res.party.islandSlug,
+          memberIds: res.party.memberIds,
+          members: res.party.members,
+        });
+        const seq = Number(res.party.inviteSeq || 0);
+        if (seq > httpPartyInviteSeqRef.current && res.party.inviteQuestTitle) {
+          httpPartyInviteSeqRef.current = seq;
+          const msg = `${res.party.inviteFromName || 'Teman'} mengajak kelompok mengerjakan: ${res.party.inviteQuestTitle}`;
+          setPartyNotice({ type: 'success', text: msg });
+          showToast(msg);
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    };
+    const timer = setInterval(() => {
+      void poll();
+    }, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [httpPartyCode, fsPartyCode, showToast]);
 
   const getIslandTargetStatus = useCallback(
     (targetSlug: string) => {
@@ -1911,73 +1987,201 @@ export function GamePlayView({
   };
 
   const handleCreateParty = async () => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'party:create' }));
-      return;
-    }
-    if (mpModeRef.current === 'firestore') {
+    setPartyNotice(null);
+    const myName = user.avatarConfig?.characterName || user.displayName || 'Petualang';
+    const mySlotId =
+      wsMyUserId && wsMyUserId > 0
+        ? wsMyUserId
+        : computeStableSlotId(auth.currentUser?.uid || user.uid, user.id > 0 ? user.id : undefined);
+
+    // 1. Prefer Firestore real-time party whenever signed in with Google (works across Vercel & AI Studio)
+    if (auth.currentUser?.emailVerified) {
       setPartyBusy(true);
       try {
         const code = await createMpParty(islandSlug);
         setFsPartyCode(code);
         fsPartyCodeRef.current = code;
+        setHttpPartyCode(null);
+        setParty({
+          code,
+          islandSlug,
+          memberIds: [mySlotId],
+          members: [{ userId: mySlotId, characterName: myName, level: user.level }],
+        });
         fsTriggerSyncRef.current?.(true);
-        showToast(`Kelompok Belajar ${code} dibuat! Bagikan kode ini ke teman.`);
+        const msg = `Kelompok Belajar ${code} dibuat! Bagikan kode ini ke teman.`;
+        setPartyNotice({ type: 'success', text: msg });
+        showToast(msg);
       } catch (err: unknown) {
-        showToast(err instanceof Error ? err.message : 'Gagal membuat kelompok.');
+        const errMsg = err instanceof Error ? err.message : 'Gagal membuat kelompok.';
+        setPartyNotice({ type: 'error', text: errMsg });
+        showToast(errMsg);
       } finally {
         setPartyBusy(false);
       }
       return;
     }
-    showToast('Masuk dengan akun Google agar Kelompok Belajar real-time aktif.');
+
+    // 2. WebSocket party for classroom accounts on WS-enabled server
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      setPartyBusy(true);
+      wsRef.current.send(JSON.stringify({ type: 'party:create' }));
+      setTimeout(() => setPartyBusy(false), 1200);
+      return;
+    }
+
+    // 3. HTTP Postgres party fallback for classroom accounts on serverless/HTTP hosts
+    setPartyBusy(true);
+    try {
+      const res = await apiFetch<{ party: PartyState }>('/api/multiplayer/party/create', {
+        method: 'POST',
+        body: JSON.stringify({ islandSlug }),
+      });
+      setHttpPartyCode(res.party.code);
+      httpPartyInviteSeqRef.current = 0;
+      setParty(res.party);
+      const msg = `Kelompok Belajar ${res.party.code} dibuat! Bagikan kode ini ke teman.`;
+      setPartyNotice({ type: 'success', text: msg });
+      showToast(msg);
+    } catch (err: unknown) {
+      const raw = err instanceof Error ? err.message : '';
+      const errMsg = raw.includes('Database server belum terhubung') || raw.includes('(503)')
+        ? 'Masuk dengan akun Google agar fitur Buat Kode Kelompok berfungsi di perangkat ini.'
+        : raw || 'Gagal membuat kode kelompok.';
+      setPartyNotice({ type: 'error', text: errMsg });
+      showToast(errMsg);
+    } finally {
+      setPartyBusy(false);
+    }
   };
 
   const handleJoinParty = async () => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'party:join', code: partyInput }));
+    setPartyNotice(null);
+    const cleanedCode = partyInput.trim().toUpperCase();
+    if (!cleanedCode) {
+      setPartyNotice({ type: 'error', text: 'Masukkan kode kelompok terlebih dahulu (contoh: TIM-123).' });
       return;
     }
-    if (mpModeRef.current === 'firestore') {
+    const myName = user.avatarConfig?.characterName || user.displayName || 'Petualang';
+    const mySlotId =
+      wsMyUserId && wsMyUserId > 0
+        ? wsMyUserId
+        : computeStableSlotId(auth.currentUser?.uid || user.uid, user.id > 0 ? user.id : undefined);
+
+    if (auth.currentUser?.emailVerified) {
       setPartyBusy(true);
       try {
-        const code = await joinMpParty(partyInput);
+        const code = await joinMpParty(cleanedCode);
         setFsPartyCode(code);
         fsPartyCodeRef.current = code;
+        setHttpPartyCode(null);
         setPartyInput('');
+        setParty({
+          code,
+          islandSlug,
+          memberIds: [mySlotId],
+          members: [{ userId: mySlotId, characterName: myName, level: user.level }],
+        });
         fsTriggerSyncRef.current?.(true);
-        showToast(`Berhasil bergabung ke Kelompok ${code}!`);
+        const msg = `Berhasil bergabung ke Kelompok ${code}!`;
+        setPartyNotice({ type: 'success', text: msg });
+        showToast(msg);
       } catch (err: unknown) {
-        showToast(err instanceof Error ? err.message : 'Gagal bergabung ke kelompok.');
+        const errMsg = err instanceof Error ? err.message : 'Gagal bergabung ke kelompok.';
+        setPartyNotice({ type: 'error', text: errMsg });
+        showToast(errMsg);
       } finally {
         setPartyBusy(false);
       }
       return;
     }
-    showToast('Masuk dengan akun Google agar Kelompok Belajar real-time aktif.');
+
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      setPartyBusy(true);
+      wsRef.current.send(JSON.stringify({ type: 'party:join', code: cleanedCode }));
+      setTimeout(() => setPartyBusy(false), 1200);
+      return;
+    }
+
+    setPartyBusy(true);
+    try {
+      const res = await apiFetch<{ party: PartyState & { inviteSeq?: number } }>(
+        '/api/multiplayer/party/join',
+        {
+          method: 'POST',
+          body: JSON.stringify({ code: cleanedCode }),
+        },
+      );
+      setHttpPartyCode(res.party.code);
+      httpPartyInviteSeqRef.current = Number(res.party.inviteSeq || 0);
+      setPartyInput('');
+      setParty(res.party);
+      const msg = `Berhasil bergabung ke Kelompok ${res.party.code}!`;
+      setPartyNotice({ type: 'success', text: msg });
+      showToast(msg);
+    } catch (err: unknown) {
+      const raw = err instanceof Error ? err.message : '';
+      const errMsg = raw.includes('Database server belum terhubung') || raw.includes('(503)')
+        ? 'Masuk dengan akun Google agar dapat bergabung ke Kelompok Belajar.'
+        : raw || 'Gagal bergabung ke kelompok.';
+      setPartyNotice({ type: 'error', text: errMsg });
+      showToast(errMsg);
+    } finally {
+      setPartyBusy(false);
+    }
   };
 
   const handleLeaveParty = async () => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'party:leave' }));
-      return;
-    }
-    if (mpModeRef.current === 'firestore' && party?.code) {
+    setPartyNotice(null);
+    if (fsPartyCode && auth.currentUser?.emailVerified) {
       setPartyBusy(true);
       try {
-        await leaveMpParty(party.code);
+        await leaveMpParty(fsPartyCode);
         setFsPartyCode(null);
         fsPartyCodeRef.current = null;
         setParty(null);
         fsTriggerSyncRef.current?.(true);
-        showToast('Kamu telah keluar dari Kelompok Belajar.');
+        const msg = 'Kamu telah keluar dari Kelompok Belajar.';
+        setPartyNotice({ type: 'success', text: msg });
+        showToast(msg);
       } finally {
+        setPartyBusy(false);
+      }
+      return;
+    }
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'party:leave' }));
+      setParty(null);
+      return;
+    }
+    if (httpPartyCode) {
+      setPartyBusy(true);
+      try {
+        await apiFetch('/api/multiplayer/party/leave', {
+          method: 'POST',
+          body: JSON.stringify({ code: httpPartyCode }),
+        });
+      } finally {
+        setHttpPartyCode(null);
+        setParty(null);
         setPartyBusy(false);
       }
     }
   };
 
   const handleInvitePartyQuest = async (questTitle: string) => {
+    setPartyNotice(null);
+    const activeCode = fsPartyCode || party?.code;
+    if (fsPartyCode && auth.currentUser?.emailVerified) {
+      const fromName = user.avatarConfig?.characterName || user.displayName || 'Teman';
+      const ok = await sendMpPartyChallenge(fsPartyCode, questTitle, fromName, islandSlug);
+      const msg = ok
+        ? 'Ajakan tantangan dikirim ke semua anggota kelompok!'
+        : 'Gagal mengirim ajakan ke anggota kelompok.';
+      setPartyNotice({ type: ok ? 'success' : 'error', text: msg });
+      showToast(msg);
+      return;
+    }
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(
         JSON.stringify({
@@ -1986,17 +2190,31 @@ export function GamePlayView({
           islandSlug,
         }),
       );
-      showToast('Ajakan tantangan dikirim ke semua anggota kelompok!');
+      const msg = 'Ajakan tantangan dikirim ke semua anggota kelompok!';
+      setPartyNotice({ type: 'success', text: msg });
+      showToast(msg);
       return;
     }
-    if (mpModeRef.current === 'firestore' && party?.code) {
-      const fromName = user.avatarConfig?.characterName || user.displayName || 'Teman';
-      const ok = await sendMpPartyChallenge(party.code, questTitle, fromName, islandSlug);
-      showToast(
-        ok
-          ? 'Ajakan tantangan dikirim ke semua anggota kelompok!'
-          : 'Gagal mengirim ajakan ke anggota kelompok.',
-      );
+    if (activeCode) {
+      try {
+        const res = await apiFetch<{ ok: boolean; party?: PartyState & { inviteSeq?: number } }>(
+          '/api/multiplayer/party/invite',
+          {
+            method: 'POST',
+            body: JSON.stringify({ code: activeCode, questTitle, islandSlug }),
+          },
+        );
+        if (res.party?.inviteSeq) {
+          httpPartyInviteSeqRef.current = res.party.inviteSeq;
+        }
+        const msg = 'Ajakan tantangan dikirim ke semua anggota kelompok!';
+        setPartyNotice({ type: 'success', text: msg });
+        showToast(msg);
+      } catch (err: unknown) {
+        const errMsg = err instanceof Error ? err.message : 'Gagal mengirim ajakan ke kelompok.';
+        setPartyNotice({ type: 'error', text: errMsg });
+        showToast(errMsg);
+      }
     }
   };
 
@@ -2800,9 +3018,9 @@ export function GamePlayView({
         </div>
       )}
 
-      {/* Toast Notification */}
+      {/* Toast Notification (always above modals) */}
       {toast && !activeScheduleReminder && (
-        <div className="pointer-events-none fixed top-13 sm:top-16 left-1/2 z-40 max-w-[90vw] -translate-x-1/2 rounded-xl border border-yellow-300/40 bg-slate-900/90 px-3.5 py-2 text-center text-xs font-bold text-yellow-200 shadow-lg backdrop-blur-md">
+        <div className="pointer-events-none fixed top-13 sm:top-16 left-1/2 z-[70] max-w-[90vw] -translate-x-1/2 rounded-xl border border-yellow-300/40 bg-slate-900/95 px-3.5 py-2 text-center text-xs font-bold text-yellow-200 shadow-xl backdrop-blur-md">
           {toast}
         </div>
       )}
@@ -3810,20 +4028,53 @@ export function GamePlayView({
 
       {/* Party / Group Modal */}
       {activePanel === 'party' && (
-        <ModalShell title="Kelompok Belajar Multiplayer" onClose={() => setActivePanel(null)}>
-          <div className="space-y-5">
+        <ModalShell
+          title="Kelompok Belajar Multiplayer"
+          onClose={() => {
+            setPartyNotice(null);
+            setActivePanel(null);
+          }}
+        >
+          <div className="space-y-4">
             <p className="text-xs leading-relaxed text-slate-600">
               Bentuk kelompok maksimal 4 siswa untuk belajar bersama dan mengirim ajakan misi ke
               anggota kelompok di dalam room.
             </p>
 
+            {partyNotice && (
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+                  partyNotice.type === 'error'
+                    ? 'border-rose-200 bg-rose-50 text-rose-700'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                {partyNotice.text}
+              </div>
+            )}
+
             {party ? (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs text-emerald-700 font-semibold">Kode Kelompok Aktif</div>
-                    <div className="text-xl font-extrabold text-emerald-950 font-mono-tabular">
-                      {party.code}
+                    <div className="flex items-center gap-2">
+                      <div className="text-xl font-extrabold text-emerald-950 font-mono-tabular">
+                        {party.code}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(party.code);
+                          setPartyNotice({
+                            type: 'success',
+                            text: `Kode ${party.code} disalin! Bagikan ke teman sekelompok.`,
+                          });
+                        }}
+                        className="rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                      >
+                        Salin Kode
+                      </button>
                     </div>
                   </div>
                   <button
@@ -3897,6 +4148,11 @@ export function GamePlayView({
                     placeholder="Contoh: TIM-123"
                     value={partyInput}
                     onChange={(e) => setPartyInput(e.target.value.toUpperCase())}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !partyBusy) {
+                        void handleJoinParty();
+                      }
+                    }}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono-tabular focus:border-blue-600 focus:outline-none"
                   />
                   <button

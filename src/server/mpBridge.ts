@@ -321,3 +321,153 @@ export async function processHttpMultiplayerHeartbeat(
     islandCounts: nextCounts,
   };
 }
+
+const MP_PARTY_KEY_PREFIX = 'mp_party:';
+const PARTY_TTL_MS = 1000 * 60 * 60 * 6;
+
+interface StoredHttpParty {
+  code: string;
+  islandSlug: string;
+  memberIds: number[];
+  members: Array<{ userId: number; characterName: string; level: number }>;
+  inviteQuestTitle: string;
+  inviteFromName: string;
+  inviteSeq: number;
+  updatedAtMs: number;
+}
+
+async function readHttpPartyRow(code: string): Promise<StoredHttpParty | null> {
+  if (!hasSqlConfig()) return null;
+  const res = await pool.query<{ value: StoredHttpParty }>(
+    'SELECT value FROM game_config WHERE key = $1 LIMIT 1',
+    [`${MP_PARTY_KEY_PREFIX}${code}`],
+  );
+  const row = res.rows[0]?.value;
+  if (!row || Date.now() - Number(row.updatedAtMs || 0) > PARTY_TTL_MS) {
+    return null;
+  }
+  return row;
+}
+
+async function writeHttpPartyRow(party: StoredHttpParty): Promise<void> {
+  if (!hasSqlConfig()) return;
+  await pool.query(
+    `
+    INSERT INTO game_config (key, value, updated_at)
+    VALUES ($1, $2::jsonb, NOW())
+    ON CONFLICT (key) DO UPDATE SET
+      value = $2::jsonb,
+      updated_at = NOW()
+    `,
+    [`${MP_PARTY_KEY_PREFIX}${party.code}`, JSON.stringify(party)],
+  );
+}
+
+export async function createHttpMpParty(user: SafeUser, islandSlug: string): Promise<StoredHttpParty> {
+  if (!hasSqlConfig()) {
+    throw new Error('Database belum terhubung. Gunakan akun Google untuk kelompok real-time.');
+  }
+  const safeIsland = sanitizeIslandSlug(islandSlug || user.currentIsland || 'smile-central');
+  const memberInfo = {
+    userId: user.id,
+    characterName: user.avatarConfig?.characterName || user.displayName,
+    level: user.level,
+  };
+  for (let i = 0; i < 6; i++) {
+    const code = `TIM-${Math.floor(100 + Math.random() * 900)}`;
+    const existing = await readHttpPartyRow(code);
+    if (existing) continue;
+    const party: StoredHttpParty = {
+      code,
+      islandSlug: safeIsland,
+      memberIds: [user.id],
+      members: [memberInfo],
+      inviteQuestTitle: '',
+      inviteFromName: '',
+      inviteSeq: 0,
+      updatedAtMs: Date.now(),
+    };
+    await writeHttpPartyRow(party);
+    return party;
+  }
+  throw new Error('Gagal membuat kode kelompok unik. Silakan coba lagi.');
+}
+
+export async function joinHttpMpParty(user: SafeUser, rawCode: string): Promise<StoredHttpParty> {
+  if (!hasSqlConfig()) {
+    throw new Error('Database belum terhubung. Gunakan akun Google untuk kelompok real-time.');
+  }
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!/^TIM-[0-9]{3}$/.test(code)) {
+    throw new Error('Format kode kelompok harus TIM-XXX (contoh: TIM-123).');
+  }
+  const party = await readHttpPartyRow(code);
+  if (!party) {
+    throw new Error(`Kode kelompok ${code} tidak ditemukan.`);
+  }
+  if (!party.memberIds.includes(user.id)) {
+    if (party.memberIds.length >= 4) {
+      throw new Error('Kelompok sudah penuh (maksimal 4 siswa).');
+    }
+    party.memberIds = [...party.memberIds, user.id];
+    party.members = [
+      ...(party.members || []).filter((m) => m.userId !== user.id),
+      {
+        userId: user.id,
+        characterName: user.avatarConfig?.characterName || user.displayName,
+        level: user.level,
+      },
+    ];
+    party.updatedAtMs = Date.now();
+    await writeHttpPartyRow(party);
+  }
+  return party;
+}
+
+export async function leaveHttpMpParty(userId: number, rawCode: string): Promise<void> {
+  if (!hasSqlConfig()) return;
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!/^TIM-[0-9]{3}$/.test(code)) return;
+  const party = await readHttpPartyRow(code);
+  if (!party) return;
+  party.memberIds = party.memberIds.filter((id) => id !== userId);
+  party.members = (party.members || []).filter((m) => m.userId !== userId);
+  if (party.memberIds.length === 0) {
+    await pool.query('DELETE FROM game_config WHERE key = $1', [`${MP_PARTY_KEY_PREFIX}${code}`]);
+  } else {
+    party.updatedAtMs = Date.now();
+    await writeHttpPartyRow(party);
+  }
+}
+
+export async function inviteHttpMpParty(
+  user: SafeUser,
+  rawCode: string,
+  questTitle: string,
+  islandSlug: string,
+): Promise<StoredHttpParty> {
+  if (!hasSqlConfig()) {
+    throw new Error('Database belum terhubung.');
+  }
+  const code = String(rawCode || '').trim().toUpperCase();
+  const party = await readHttpPartyRow(code);
+  if (!party || !party.memberIds.includes(user.id)) {
+    throw new Error('Kamu belum tergabung dalam kelompok aktif.');
+  }
+  party.inviteQuestTitle = String(questTitle || 'Tantangan Pulau').slice(0, 80);
+  party.inviteFromName = (user.avatarConfig?.characterName || user.displayName || 'Teman').slice(0, 60);
+  party.inviteSeq = (party.inviteSeq || 0) + 1;
+  party.islandSlug = sanitizeIslandSlug(islandSlug || party.islandSlug);
+  party.updatedAtMs = Date.now();
+  await writeHttpPartyRow(party);
+  return party;
+}
+
+export async function getHttpMpPartyState(userId: number, rawCode: string): Promise<StoredHttpParty | null> {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!/^TIM-[0-9]{3}$/.test(code)) return null;
+  const party = await readHttpPartyRow(code);
+  if (!party || !party.memberIds.includes(userId)) return null;
+  return party;
+}
+

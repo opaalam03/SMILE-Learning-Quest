@@ -32,8 +32,13 @@ import { shuffleOptionsDeterministic } from '../lib/shuffle.ts';
 import {
   ALL_ISLAND_SLUGS,
   MAX_PLAYERS_PER_ROOM,
+  createHttpMpParty,
   deleteMpPlayer,
   fetchAllLiveMpPlayers,
+  getHttpMpPartyState,
+  inviteHttpMpParty,
+  joinHttpMpParty,
+  leaveHttpMpParty,
   processHttpMultiplayerHeartbeat,
 } from './mpBridge.ts';
 import type { SmileQuestMultiplayerServer } from './multiplayer.ts';
@@ -101,6 +106,63 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       res.json({ ok: true });
     } catch {
       res.json({ ok: true });
+    }
+  });
+
+  app.post('/api/multiplayer/party/create', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const party = await createHttpMpParty(req.authUser!, String(req.body?.islandSlug || ''));
+      res.json({ party });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal membuat kode kelompok.',
+      });
+    }
+  });
+
+  app.post('/api/multiplayer/party/join', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const party = await joinHttpMpParty(req.authUser!, String(req.body?.code || ''));
+      res.json({ party });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal bergabung ke kelompok.',
+      });
+    }
+  });
+
+  app.post('/api/multiplayer/party/leave', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await leaveHttpMpParty(req.authUser!.id, String(req.body?.code || ''));
+      res.json({ party: null });
+    } catch {
+      res.json({ party: null });
+    }
+  });
+
+  app.post('/api/multiplayer/party/invite', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const party = await inviteHttpMpParty(
+        req.authUser!,
+        String(req.body?.code || ''),
+        String(req.body?.questTitle || ''),
+        String(req.body?.islandSlug || ''),
+      );
+      res.json({ ok: true, party });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mengirim ajakan kelompok.',
+      });
+    }
+  });
+
+  app.get('/api/multiplayer/party/state', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const code = String(req.query?.code || '');
+      const party = await getHttpMpPartyState(req.authUser!.id, code);
+      res.json({ party });
+    } catch {
+      res.json({ party: null });
     }
   });
 
