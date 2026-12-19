@@ -63,8 +63,9 @@ import {
   computeStableSlotId,
   createMpParty,
   deleteMpPresence,
-  fetchMpIslandCounts,
+  fetchMpIslandDirectory,
   FIRESTORE_MP_MAX_PLAYERS,
+  type IslandDirectoryPlayer,
   joinMpParty,
   leaveMpParty,
   loadFirestorePlayerSave,
@@ -260,6 +261,7 @@ export function GamePlayView({
   maxPlayersRef.current = maxPlayers;
   const [remotePlayers, setRemotePlayers] = useState<RoomPlayer[]>([]);
   const [islandCounts, setIslandCounts] = useState<Record<string, number>>({});
+  const [islandPlayers, setIslandPlayers] = useState<Record<string, IslandDirectoryPlayer[]>>({});
   const [mpPresenceError, setMpPresenceError] = useState<string | null>(null);
   const seenPeerIdsRef = useRef<Set<number>>(new Set());
   const [recentJoinBanner, setRecentJoinBanner] = useState<{
@@ -918,35 +920,40 @@ export function GamePlayView({
     }
   }, [user.xp, user.level]);
 
-  // Refresh live capacity counts on mount, periodically, and when Island/Party panels open
+  // Refresh live capacity counts & per-level player lists on mount, periodically, and when Island/Party panels open
   const refreshRoomCounts = useCallback(() => {
-    if (mpModeRef.current === 'firestore' && hasFirebaseMpAuth(auth.currentUser)) {
-      void fetchMpIslandCounts().then((counts) => {
-        setIslandCounts(counts);
+    if (mpModeRef.current === 'firestore' || (hasFirebaseMpAuth(auth.currentUser) && mpModeRef.current !== 'ws')) {
+      void fetchMpIslandDirectory().then((dir) => {
+        setIslandCounts(dir.counts);
+        setIslandPlayers(dir.playersByIsland);
         setMaxPlayers(FIRESTORE_MP_MAX_PLAYERS);
       });
       return;
     }
     fetch('/api/multiplayer/rooms')
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { maxPlayers?: number; islandCounts?: Record<string, number> } | null) => {
-        if (data?.islandCounts) setIslandCounts(data.islandCounts);
-        if (data?.maxPlayers) setMaxPlayers(data.maxPlayers);
-      })
+      .then(
+        (
+          data: {
+            maxPlayers?: number;
+            islandCounts?: Record<string, number>;
+            islandPlayers?: Record<string, IslandDirectoryPlayer[]>;
+          } | null,
+        ) => {
+          if (data?.islandCounts) setIslandCounts(data.islandCounts);
+          if (data?.islandPlayers) setIslandPlayers(data.islandPlayers);
+          if (data?.maxPlayers) setMaxPlayers(data.maxPlayers);
+        },
+      )
       .catch(() => {});
   }, []);
 
   useEffect(() => {
     refreshRoomCounts();
-    const timer = setInterval(refreshRoomCounts, 12000);
+    const intervalMs = activePanel === 'islands' || activePanel === 'party' ? 3500 : 7000;
+    const timer = setInterval(refreshRoomCounts, intervalMs);
     return () => clearInterval(timer);
-  }, [refreshRoomCounts]);
-
-  useEffect(() => {
-    if (activePanel === 'islands' || activePanel === 'party') {
-      refreshRoomCounts();
-    }
-  }, [activePanel, refreshRoomCounts]);
+  }, [refreshRoomCounts, activePanel, fbAuthUid, mpMode]);
 
   // WebSocket Multiplayer Connection with Reconnection & Automatic HTTP Bridge Fallback
   useEffect(() => {
@@ -982,6 +989,7 @@ export function GamePlayView({
               maxPlayers: number;
               suggestions: RoomSuggestion[];
               islandCounts: Record<string, number>;
+              islandPlayers?: Record<string, IslandDirectoryPlayer[]>;
             }
           | {
               full: false;
@@ -991,6 +999,7 @@ export function GamePlayView({
               maxPlayers: number;
               players: RoomPlayer[];
               islandCounts: Record<string, number>;
+              islandPlayers?: Record<string, IslandDirectoryPlayer[]>;
             }
         >('/api/multiplayer/heartbeat', {
           method: 'POST',
@@ -1002,6 +1011,7 @@ export function GamePlayView({
         if (closedByUnmount) return;
         httpFallbackUsed = true;
         if (res.islandCounts) setIslandCounts(res.islandCounts);
+        if (res.islandPlayers) setIslandPlayers(res.islandPlayers);
         if (res.maxPlayers) setMaxPlayers(res.maxPlayers);
         if (res.full) {
           if (prevIslandRef.current && prevIslandRef.current !== islandSlugRef.current) {
@@ -1078,10 +1088,17 @@ export function GamePlayView({
           const healthJson = (await healthRes.json()) as {
             supportsWs?: boolean;
             dbConfigured?: boolean;
-            multiplayer?: { maxPlayers?: number; islandCounts?: Record<string, number> };
+            multiplayer?: {
+              maxPlayers?: number;
+              islandCounts?: Record<string, number>;
+              islandPlayers?: Record<string, IslandDirectoryPlayer[]>;
+            };
           };
           if (healthJson.multiplayer?.islandCounts) {
             setIslandCounts(healthJson.multiplayer.islandCounts);
+          }
+          if (healthJson.multiplayer?.islandPlayers) {
+            setIslandPlayers(healthJson.multiplayer.islandPlayers);
           }
           if (healthJson.multiplayer?.maxPlayers) {
             setMaxPlayers(healthJson.multiplayer.maxPlayers);
@@ -1151,9 +1168,15 @@ export function GamePlayView({
             if (msg.islandCounts && typeof msg.islandCounts === 'object') {
               setIslandCounts(msg.islandCounts as Record<string, number>);
             }
+            if (msg.islandPlayers && typeof msg.islandPlayers === 'object') {
+              setIslandPlayers(msg.islandPlayers as Record<string, IslandDirectoryPlayer[]>);
+            }
           } else if (msg.type === 'room:counts') {
             if (msg.islandCounts && typeof msg.islandCounts === 'object') {
               setIslandCounts(msg.islandCounts as Record<string, number>);
+            }
+            if (msg.islandPlayers && typeof msg.islandPlayers === 'object') {
+              setIslandPlayers(msg.islandPlayers as Record<string, IslandDirectoryPlayer[]>);
             }
             if (msg.maxPlayers) {
               setMaxPlayers(Number(msg.maxPlayers));
@@ -2534,17 +2557,8 @@ export function GamePlayView({
     user.id > 0 ? user.id : undefined,
   );
   const effectiveMyUserId = wsMyUserId && wsMyUserId > 0 ? wsMyUserId : fallbackSlotId;
-  const playerCount = Math.max(1, remotePlayers.length);
-  const activeOtherIslands = ARCHIPELAGO_TABS.filter(
-    (t) => t.slug !== islandSlug && (islandCounts[t.slug] ?? 0) > 0,
-  ).map((t) => ({
-    slug: t.slug,
-    label: t.label,
-    count: islandCounts[t.slug] ?? 0,
-    unlocked: isIslandUnlocked(t.slug),
-  }));
-  const top3RoomPlayers = (() => {
-    const byId = new Map<number, { userId: number; characterName: string; xp: number; level: number }>();
+  const allRoomPlayers: IslandDirectoryPlayer[] = (() => {
+    const byId = new Map<number, IslandDirectoryPlayer>();
     for (const p of remotePlayers) {
       const isMe = p.userId === effectiveMyUserId;
       byId.set(p.userId, {
@@ -2552,6 +2566,8 @@ export function GamePlayView({
         characterName: isMe ? user.avatarConfig?.characterName || user.displayName : p.characterName,
         xp: isMe ? user.xp : p.xp ?? 0,
         level: isMe ? user.level : p.level,
+        islandSlug,
+        partyCode: p.partyCode ?? party?.code ?? null,
       });
     }
     if (!byId.has(effectiveMyUserId)) {
@@ -2560,12 +2576,35 @@ export function GamePlayView({
         characterName: user.avatarConfig?.characterName || user.displayName,
         xp: user.xp,
         level: user.level,
+        islandSlug,
+        partyCode: party?.code ?? null,
       });
     }
-    return Array.from(byId.values())
-      .sort((a, b) => b.xp - a.xp || b.level - a.level || a.userId - b.userId)
-      .slice(0, 3);
+    return Array.from(byId.values()).sort(
+      (a, b) => b.xp - a.xp || b.level - a.level || a.userId - b.userId,
+    );
   })();
+  const playerCount = Math.max(1, allRoomPlayers.length);
+  const top3RoomPlayers = allRoomPlayers.slice(0, 3);
+  const getPlayersForIsland = (slug: string): IslandDirectoryPlayer[] =>
+    slug === islandSlug ? allRoomPlayers : (islandPlayers[slug] ?? []);
+  const getCountForIsland = (slug: string): number =>
+    slug === islandSlug
+      ? playerCount
+      : Math.max(islandCounts[slug] ?? 0, (islandPlayers[slug] ?? []).length);
+  const activeOtherIslands = ARCHIPELAGO_TABS.filter(
+    (t) => t.slug !== islandSlug && getCountForIsland(t.slug) > 0,
+  ).map((t) => ({
+    slug: t.slug,
+    label: t.label,
+    count: getCountForIsland(t.slug),
+    players: getPlayersForIsland(t.slug),
+    unlocked: isIslandUnlocked(t.slug),
+  }));
+  const totalOnlineAllLevels = ARCHIPELAGO_TABS.reduce(
+    (acc, t) => acc + getCountForIsland(t.slug),
+    0,
+  );
   const clockInfo = formatClockNow(now);
   const currentScheduleSlot = getCurrentHabitScheduleSlot(now);
   const heartsCount = user.hearts ?? 5;
@@ -3330,14 +3369,14 @@ export function GamePlayView({
         </div>
       )}
 
-      {/* Compact Multiplayer Level Presence & Top 3 Points HUD Card */}
+      {/* Compact Open Multiplayer Level Presence & Live Directory HUD Card */}
       {!anyModalOpen && !hudMenuOpen && !mazeState?.active && (
-        <div className="pointer-events-auto fixed top-13 sm:top-15 left-2 sm:left-3 z-20 w-[184px] sm:w-[214px] rounded-xl border border-white/15 bg-slate-900/82 p-2 text-white shadow-lg backdrop-blur-md">
+        <div className="pointer-events-auto fixed top-13 sm:top-15 left-2 sm:left-3 z-20 w-[198px] sm:w-[232px] rounded-xl border border-white/15 bg-slate-900/85 p-2 text-white shadow-lg backdrop-blur-md">
           <button
             type="button"
             onClick={() => setTop3Collapsed((v) => !v)}
             className="flex w-full items-center justify-between gap-1 text-left cursor-pointer"
-            title={top3Collapsed ? 'Lihat Top 3 Poin Level Ini' : 'Perkecil Panel Pemain'}
+            title={top3Collapsed ? 'Lihat Pemain Online & Top Poin Level Ini' : 'Perkecil Panel Pemain'}
           >
             <span className="inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-extrabold">
               <span
@@ -3365,14 +3404,16 @@ export function GamePlayView({
           <div className="mt-1 flex items-center justify-between gap-1 text-[9px] font-bold">
             <span className={wsConnected ? 'text-emerald-300' : 'text-amber-300'}>
               {wsConnected
-                ? `Multiplayer Aktif (${mpMode === 'firestore' ? 'Live' : mpMode === 'ws' ? 'Realtime' : 'Sync'})`
+                ? isEnglishIsland
+                  ? 'Open Multiplayer · No Code Needed'
+                  : 'Multiplayer Terbuka · Tanpa Kode'
                 : mpPresenceError || 'Menghubungkan Multiplayer...'}
             </span>
             {party && (
               <button
                 type="button"
                 onClick={() => setActivePanel('party')}
-                className="rounded bg-blue-600/60 px-1.5 py-0.5 text-[9px] font-extrabold text-cyan-100 hover:bg-blue-500 cursor-pointer"
+                className="rounded bg-blue-600/60 px-1.5 py-0.5 text-[9px] font-extrabold text-cyan-100 hover:bg-blue-500 cursor-pointer shrink-0"
               >
                 {party.code} · {party.memberIds.length}/4
               </button>
@@ -3388,57 +3429,83 @@ export function GamePlayView({
           {!top3Collapsed && (
             <div className="mt-1.5 border-t border-white/10 pt-1.5 space-y-1">
               <div className="flex items-center justify-between text-[9px] font-bold uppercase tracking-wider text-amber-300">
-                <span>{isEnglishIsland ? 'Top 3 Points Here' : 'Top 3 Poin Level Ini'}</span>
+                <span>
+                  {isEnglishIsland ? 'Live Players Here' : 'Pemain Aktif di Level Ini'}
+                </span>
                 <Trophy className="h-2.5 w-2.5 text-amber-300" />
               </div>
-              {top3RoomPlayers.map((p, idx) => {
-                const isMe = p.userId === effectiveMyUserId;
-                const rankBadge =
-                  idx === 0
-                    ? 'text-yellow-300'
-                    : idx === 1
-                      ? 'text-slate-200'
-                      : 'text-amber-500';
-                return (
-                  <div
-                    key={p.userId}
-                    className={`flex items-center justify-between gap-1 rounded-md px-1.5 py-0.5 text-[10px] ${
-                      isMe ? 'bg-blue-600/35 font-bold text-white' : 'bg-white/5 text-slate-200'
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-1 min-w-0">
-                      <span className={`font-black tabular-nums ${rankBadge}`}>{idx + 1}.</span>
-                      <span className="truncate">
-                        {p.characterName}
-                        {isMe ? (isEnglishIsland ? ' (You)' : ' (Kamu)') : ''}
+              <div className="max-h-32 overflow-y-auto space-y-1 pr-0.5">
+                {allRoomPlayers.map((p, idx) => {
+                  const isMe = p.userId === effectiveMyUserId;
+                  const rankBadge =
+                    idx === 0
+                      ? 'text-yellow-300'
+                      : idx === 1
+                        ? 'text-slate-200'
+                        : idx === 2
+                          ? 'text-amber-500'
+                          : 'text-slate-400';
+                  return (
+                    <div
+                      key={p.userId}
+                      className={`flex items-center justify-between gap-1 rounded-md px-1.5 py-0.5 text-[10px] ${
+                        isMe ? 'bg-blue-600/35 font-bold text-white' : 'bg-white/5 text-slate-200'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1 min-w-0">
+                        <span className={`font-black tabular-nums ${rankBadge}`}>{idx + 1}.</span>
+                        <span className="truncate">
+                          {p.characterName}
+                          {isMe ? (isEnglishIsland ? ' (You)' : ' (Kamu)') : ''}
+                        </span>
                       </span>
-                    </span>
-                    <span className="shrink-0 font-mono-tabular text-[10px] font-bold text-cyan-300">
-                      {p.xp} XP
-                    </span>
+                      <span className="shrink-0 font-mono-tabular text-[10px] font-bold text-cyan-300">
+                        {p.xp} XP
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              {activeOtherIslands.length > 0 && (
+                <div className="pt-1 space-y-1 border-t border-white/10">
+                  <div className="text-[9px] font-bold uppercase tracking-wider text-cyan-300">
+                    {isEnglishIsland ? 'Active in Other Levels' : 'Aktif di Level Lain'}
                   </div>
-                );
-              })}
-              {playerCount > 3 && (
-                <div className="text-[9px] text-slate-300 text-right tabular-nums">
-                  +{playerCount - 3} {isEnglishIsland ? 'more players here' : 'pemain lainnya di level ini'}
+                  {activeOtherIslands.slice(0, 2).map((item) => (
+                    <button
+                      key={item.slug}
+                      type="button"
+                      onClick={() => switchIsland(item.slug)}
+                      className="flex w-full items-center justify-between gap-1 rounded-md border border-cyan-400/35 bg-cyan-500/15 px-1.5 py-1 text-left text-[9px] font-bold text-cyan-100 hover:bg-cyan-500/25 cursor-pointer"
+                      title={`Gabung langsung ke ${item.label}`}
+                    >
+                      <span className="truncate">
+                        {item.label}:{' '}
+                        {item.players
+                          .slice(0, 2)
+                          .map((p) => p.characterName)
+                          .join(', ')}
+                        {item.players.length > 2 ? ` +${item.players.length - 2}` : ''}
+                      </span>
+                      <span className="shrink-0 tabular-nums text-cyan-200">
+                        {item.count}/{maxPlayers} →
+                      </span>
+                    </button>
+                  ))}
                 </div>
               )}
-              {activeOtherIslands.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => switchIsland(activeOtherIslands[0].slug)}
-                  className="mt-1 flex w-full items-center justify-between gap-1 rounded-md border border-cyan-400/35 bg-cyan-500/15 px-1.5 py-1 text-[9px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
-                  title="Klik untuk pindah ke level yang sedang ada pemain aktif"
-                >
-                  <span className="truncate">
-                    Online: {activeOtherIslands[0].label}
-                  </span>
-                  <span className="shrink-0 tabular-nums text-cyan-100">
-                    {activeOtherIslands[0].count}/{maxPlayers} →
-                  </span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setActivePanel('party')}
+                className="mt-1 flex w-full items-center justify-between gap-1 rounded-md border border-white/15 bg-white/10 px-1.5 py-1 text-[9px] font-extrabold text-white hover:bg-white/20 cursor-pointer"
+              >
+                <span>
+                  {isEnglishIsland ? 'Monitor All Levels' : 'Pantau Semua Level'}
+                </span>
+                <span className="tabular-nums text-emerald-300">
+                  {totalOnlineAllLevels} Online →
+                </span>
+              </button>
             </div>
           )}
 
@@ -4384,277 +4451,44 @@ export function GamePlayView({
         </ModalShell>
       )}
 
-      {/* Party / Group Modal */}
+      {/* Party / Open Multiplayer & Live Level Monitor Modal */}
       {activePanel === 'party' && (
         <ModalShell
-          title="Kelompok Belajar Multiplayer"
+          title="Multiplayer Terbuka & Pantauan Pemain Aktif"
           onClose={() => {
             setPartyNotice(null);
             setActivePanel(null);
           }}
         >
-          <div className="space-y-4">
-            <p className="text-xs leading-relaxed text-slate-600">
-              Bentuk kelompok maksimal 4 siswa untuk belajar bersama dan mengirim ajakan misi ke
-              anggota kelompok di dalam room.
-            </p>
-
-            {partyNotice && (
-              <div
-                className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold space-y-2 ${
-                  partyNotice.type === 'error'
-                    ? 'border-rose-200 bg-rose-50 text-rose-700'
-                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                }`}
-              >
-                <div>{partyNotice.text}</div>
-                {partyNeedsGoogle && !hasFirebaseMpAuth(auth.currentUser) && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <a
-                      href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
-                    >
-                      Buka Pengaturan Anonymous Firebase
-                    </a>
-                    <button
-                      type="button"
-                      disabled={partyBusy}
-                      onClick={() => void handleConnectGoogleForParty()}
-                      className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-                    >
-                      Atau Hubungkan Akun Google
-                    </button>
-                  </div>
-                )}
+          <div className="space-y-5">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-emerald-900">
+                  Multiplayer Terbuka Aktif · Tanpa Perlu Kode Tim
+                </span>
+                <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                  {totalOnlineAllLevels} Pemain Online
+                </span>
               </div>
-            )}
+              <p className="text-xs leading-relaxed text-emerald-900/90">
+                Siapa pun yang masuk di level/pulau yang sama otomatis langsung bertemu &amp;
+                bermain bersama secara live. Gunakan pantauan di bawah untuk melihat akun yang
+                sedang aktif di setiap level dan langsung bergabung.
+              </p>
+            </div>
 
-            {!party &&
-              !partyNotice &&
-              !hasFirebaseMpAuth(auth.currentUser) &&
-              wsRef.current?.readyState !== WebSocket.OPEN &&
-              isAnonymousProviderDisabled() && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    Login Anonymous di Firebase belum diaktifkan. Aktifkan di Firebase Console agar
-                    akun tanpa Google langsung terhubung, atau hubungkan Akun Google sementara.
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <a
-                      href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
-                    >
-                      Pengaturan Firebase
-                    </a>
-                    <button
-                      type="button"
-                      disabled={partyBusy}
-                      onClick={() => void handleConnectGoogleForParty()}
-                      className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
-                    >
-                      Hubungkan Google
-                    </button>
-                  </div>
-                </div>
-              )}
-
-            {party ? (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs text-emerald-700 font-semibold">Kode Kelompok Aktif</div>
-                    <div className="flex items-center gap-2">
-                      <div className="text-xl font-extrabold text-emerald-950 font-mono-tabular">
-                        {party.code}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(party.code);
-                          setPartyNotice({
-                            type: 'success',
-                            text: `Kode ${party.code} disalin! Bagikan ke teman sekelompok.`,
-                          });
-                        }}
-                        className="rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
-                      >
-                        Salin Kode
-                      </button>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={partyBusy}
-                    onClick={() => void handleLeaveParty()}
-                    className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50 cursor-pointer"
-                  >
-                    Keluar Kelompok
-                  </button>
-                </div>
-
-                {pendingPartyInvite && pendingPartyInvite.islandSlug !== islandSlug && (
-                  <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-blue-900">
-                      {pendingPartyInvite.fromName} mengajak bermain di{' '}
-                      <span className="font-bold">{pendingPartyInvite.islandLabel}</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = pendingPartyInvite.islandSlug;
-                        setPendingPartyInvite(null);
-                        setActivePanel(null);
-                        switchIsland(target);
-                      }}
-                      className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
-                    >
-                      Ikut ke {pendingPartyInvite.islandLabel} →
-                    </button>
-                  </div>
-                )}
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-700">
-                    <span>Anggota ({party.memberIds.length}/4):</span>
-                    {party.islandSlug && party.islandSlug !== islandSlug && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActivePanel(null);
-                          switchIsland(party.islandSlug);
-                        }}
-                        className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
-                      >
-                        Gabung ke {getIslandLabel(party.islandSlug)} →
-                      </button>
-                    )}
-                  </div>
-                  {party.memberIds.map((id) => {
-                    const remoteMatch = remotePlayers.find((p) => p.userId === id);
-                    const memberMeta = party.members?.find((m) => m.userId === id);
-                    const isMe = id === effectiveMyUserId;
-                    const displayName = isMe
-                      ? `${user.avatarConfig?.characterName || user.displayName} (Kamu)`
-                      : remoteMatch?.characterName || memberMeta?.characterName || `Siswa #${id}`;
-                    const lvl = isMe ? user.level : remoteMatch?.level || memberMeta?.level || 1;
-                    const memberIsland = isMe
-                      ? islandSlug
-                      : remoteMatch?.islandSlug || memberMeta?.islandSlug || party.islandSlug;
-                    const sameIsland = memberIsland === islandSlug;
-                    return (
-                      <div
-                        key={id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-800 border border-emerald-100"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`h-2 w-2 rounded-full shrink-0 ${
-                              isMe || remoteMatch || memberMeta?.isOnline
-                                ? 'bg-emerald-500'
-                                : 'bg-slate-300'
-                            }`}
-                          />
-                          <span className="truncate">{displayName}</span>
-                          {memberIsland && (
-                            <span
-                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                                sameIsland
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : 'bg-amber-100 text-amber-800'
-                              }`}
-                            >
-                              {getIslandLabel(memberIsland)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {!isMe && memberIsland && !sameIsland && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActivePanel(null);
-                                switchIsland(memberIsland);
-                              }}
-                              className="rounded-md bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-blue-700 cursor-pointer"
-                            >
-                              Ikut ke Pulau
-                            </button>
-                          )}
-                          <span className="text-slate-500">Lv.{lvl}</span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const questTitle =
-                      quests.find((q) => q.islandSlug === islandSlug)?.title || 'Tantangan Pulau';
-                    void handleInvitePartyQuest(questTitle);
-                  }}
-                  className="w-full rounded-xl bg-blue-700 py-2.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
-                >
-                  Ajak Kelompok Langsung ke Pulau Ini ({getIslandLabel(islandSlug)})
-                </button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-                  <div className="font-bold text-sm text-slate-900">Buat Kelompok Baru</div>
-                  <p className="text-xs text-slate-600">
-                    Dapatkan kode tim 6 karakter untuk dibagikan kepada teman sekelas.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={partyBusy}
-                    onClick={() => void handleCreateParty()}
-                    className="w-full rounded-lg bg-blue-700 py-2 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
-                  >
-                    {partyBusy ? 'Memproses...' : 'Buat Kode Kelompok'}
-                  </button>
-                </div>
-
-                <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-                  <div className="font-bold text-sm text-slate-900">Gabung Kode Kelompok</div>
-                  <input
-                    type="text"
-                    placeholder="Contoh: TIM-123"
-                    value={partyInput}
-                    onChange={(e) => setPartyInput(e.target.value.toUpperCase())}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !partyBusy) {
-                        void handleJoinParty();
-                      }
-                    }}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono-tabular focus:border-blue-600 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    disabled={partyBusy}
-                    onClick={() => void handleJoinParty()}
-                    className="w-full rounded-lg bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-                  >
-                    {partyBusy ? 'Memproses...' : 'Gabung Kelompok'}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="border-t border-slate-100 pt-4">
-              <div className="flex items-center justify-between text-xs font-bold text-slate-700 mb-2">
-                <span>Top 3 Pemain Poin Tertinggi di Level Ini</span>
-                <span className="tabular-nums text-emerald-700">
+            {/* Live Players in Current Level */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+                <span>
+                  Pemain Aktif di Level Sekarang ({getIslandLabel(islandSlug)})
+                </span>
+                <span className="tabular-nums text-emerald-700 font-extrabold">
                   {playerCount}/{maxPlayers} Pemain
                 </span>
               </div>
-              <div className="space-y-1.5">
-                {top3RoomPlayers.map((p, idx) => (
+              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                {allRoomPlayers.map((p, idx) => (
                   <div
                     key={p.userId}
                     className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
@@ -4664,6 +4498,7 @@ export function GamePlayView({
                     }`}
                   >
                     <span className="flex items-center gap-2 font-semibold text-slate-800 truncate">
+                      <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
                       <span className="font-black text-amber-600 tabular-nums">#{idx + 1}</span>
                       <span className="truncate">
                         {p.characterName}
@@ -4676,45 +4511,376 @@ export function GamePlayView({
                   </div>
                 ))}
               </div>
-              {playerCount > 3 && (
-                <p className="mt-2 text-[11px] text-slate-500 text-right tabular-nums">
-                  +{playerCount - 3} pemain lainnya sedang aktif di level ini
+            </div>
+
+            {/* Per-Level Active Player Directory (All 12 Islands) */}
+            <div className="border-t border-slate-100 pt-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-extrabold text-slate-800">
+                  Pantauan Pemain Aktif per Level (Semua Pulau)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => refreshRoomCounts()}
+                  className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  Segarkan
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 max-h-72 overflow-y-auto pr-1">
+                {ARCHIPELAGO_TABS.slice()
+                  .sort((a, b) => {
+                    const ca = getCountForIsland(a.slug);
+                    const cb = getCountForIsland(b.slug);
+                    if ((cb > 0) !== (ca > 0)) return cb > 0 ? 1 : -1;
+                    return 0;
+                  })
+                  .map((tab) => {
+                    const isHere = tab.slug === islandSlug;
+                    const list = getPlayersForIsland(tab.slug);
+                    const count = getCountForIsland(tab.slug);
+                    const unlocked = isIslandUnlocked(tab.slug);
+                    const isFull = count >= maxPlayers;
+                    return (
+                      <div
+                        key={tab.slug}
+                        className={`rounded-xl border p-3 space-y-2 ${
+                          isHere
+                            ? 'border-blue-400 bg-blue-50/70'
+                            : count > 0
+                              ? 'border-cyan-300 bg-cyan-50/60'
+                              : 'border-slate-200 bg-slate-50/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-slate-900 truncate">
+                              {tab.label}
+                            </div>
+                            <div
+                              className={`text-[11px] font-bold tabular-nums ${
+                                count > 0 ? 'text-emerald-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {count}/{maxPlayers} Pemain Aktif
+                            </div>
+                          </div>
+                          {isHere ? (
+                            <span className="shrink-0 rounded-md bg-blue-600 px-2 py-1 text-[10px] font-bold text-white">
+                              Di Sini
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActivePanel(null);
+                                switchIsland(tab.slug);
+                              }}
+                              className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${
+                                !unlocked
+                                  ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                                  : isFull
+                                    ? 'bg-rose-600 text-white hover:bg-rose-700'
+                                    : count > 0
+                                      ? 'bg-cyan-700 text-white hover:bg-cyan-800'
+                                      : 'bg-slate-800 text-white hover:bg-slate-700'
+                              }`}
+                            >
+                              {unlocked ? (count > 0 ? 'Gabung Tanpa Kode' : 'Masuk Level') : 'Buka Level'}
+                            </button>
+                          )}
+                        </div>
+                        {list.length > 0 ? (
+                          <div className="space-y-1 border-t border-slate-200/70 pt-1.5">
+                            {list.map((p) => {
+                              const isMe = p.userId === effectiveMyUserId;
+                              return (
+                                <div
+                                  key={`${tab.slug}-${p.userId}`}
+                                  className="flex items-center justify-between gap-2 text-[11px] text-slate-800"
+                                >
+                                  <span className="inline-flex items-center gap-1.5 min-w-0 font-semibold">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" />
+                                    <span className="truncate">
+                                      {p.characterName}
+                                      {isMe ? ' (Kamu)' : ''}
+                                    </span>
+                                  </span>
+                                  <span className="shrink-0 font-mono-tabular text-[10px] text-slate-600">
+                                    Lv.{p.level} · {p.xp} XP
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-slate-400">
+                            Belum ada pemain aktif
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+
+            {/* Optional Study Party Code Section */}
+            <div className="border-t border-slate-100 pt-4 space-y-3">
+              <div>
+                <div className="text-xs font-extrabold text-slate-800">
+                  Kode Kelompok Khusus (Opsional)
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Gunakan jika ingin mengajak maksimal 4 teman berpindah pulau atau mengerjakan misi
+                  bersama sekaligus.
                 </p>
+              </div>
+
+              {partyNotice && (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold space-y-2 ${
+                    partyNotice.type === 'error'
+                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  }`}
+                >
+                  <div>{partyNotice.text}</div>
+                  {partyNeedsGoogle && !hasFirebaseMpAuth(auth.currentUser) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
+                      >
+                        Buka Pengaturan Anonymous Firebase
+                      </a>
+                      <button
+                        type="button"
+                        disabled={partyBusy}
+                        onClick={() => void handleConnectGoogleForParty()}
+                        className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        Atau Hubungkan Akun Google
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
 
-              {activeOtherIslands.length > 0 && (
-                <div className="mt-4 border-t border-slate-100 pt-3 space-y-2">
-                  <div className="text-xs font-bold text-slate-700">
-                    Pemain Aktif di Level Lain
-                  </div>
-                  <div className="space-y-1.5">
-                    {activeOtherIslands.map((item) => (
-                      <div
-                        key={item.slug}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-cyan-200 bg-cyan-50/70 px-3 py-2 text-xs"
+              {!party &&
+                !partyNotice &&
+                !hasFirebaseMpAuth(auth.currentUser) &&
+                wsRef.current?.readyState !== WebSocket.OPEN &&
+                isAnonymousProviderDisabled() && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Login Anonymous di Firebase belum diaktifkan. Aktifkan di Firebase Console
+                      agar akun tanpa Google langsung terhubung, atau hubungkan Akun Google sementara.
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <a
+                        href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
                       >
-                        <div className="min-w-0">
-                          <div className="font-bold text-slate-900 truncate">{item.label}</div>
-                          <div className="text-[11px] font-semibold text-cyan-800 tabular-nums">
-                            {item.count}/{maxPlayers} Pemain Aktif
-                          </div>
+                        Pengaturan Firebase
+                      </a>
+                      <button
+                        type="button"
+                        disabled={partyBusy}
+                        onClick={() => void handleConnectGoogleForParty()}
+                        className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        Hubungkan Google
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              {party ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs text-emerald-700 font-semibold">
+                        Kode Kelompok Aktif
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="text-xl font-extrabold text-emerald-950 font-mono-tabular">
+                          {party.code}
                         </div>
                         <button
                           type="button"
                           onClick={() => {
-                            setActivePanel(null);
-                            switchIsland(item.slug);
+                            void navigator.clipboard?.writeText(party.code);
+                            setPartyNotice({
+                              type: 'success',
+                              text: `Kode ${party.code} disalin! Bagikan ke teman sekelompok.`,
+                            });
                           }}
-                          className={`shrink-0 rounded-lg px-3 py-1.5 text-[11px] font-bold cursor-pointer ${
-                            item.unlocked
-                              ? 'bg-cyan-700 text-white hover:bg-cyan-800'
-                              : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
-                          }`}
+                          className="rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
                         >
-                          {item.unlocked ? 'Gabung Level' : 'Buka Level'}
+                          Salin Kode
                         </button>
                       </div>
-                    ))}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={partyBusy}
+                      onClick={() => void handleLeaveParty()}
+                      className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      Keluar Kelompok
+                    </button>
+                  </div>
+
+                  {pendingPartyInvite && pendingPartyInvite.islandSlug !== islandSlug && (
+                    <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-blue-900">
+                        {pendingPartyInvite.fromName} mengajak bermain di{' '}
+                        <span className="font-bold">{pendingPartyInvite.islandLabel}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = pendingPartyInvite.islandSlug;
+                          setPendingPartyInvite(null);
+                          setActivePanel(null);
+                          switchIsland(target);
+                        }}
+                        className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
+                      >
+                        Ikut ke {pendingPartyInvite.islandLabel} →
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                      <span>Anggota ({party.memberIds.length}/4):</span>
+                      {party.islandSlug && party.islandSlug !== islandSlug && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActivePanel(null);
+                            switchIsland(party.islandSlug);
+                          }}
+                          className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                        >
+                          Gabung ke {getIslandLabel(party.islandSlug)} →
+                        </button>
+                      )}
+                    </div>
+                    {party.memberIds.map((id) => {
+                      const remoteMatch = remotePlayers.find((p) => p.userId === id);
+                      const memberMeta = party.members?.find((m) => m.userId === id);
+                      const isMe = id === effectiveMyUserId;
+                      const displayName = isMe
+                        ? `${user.avatarConfig?.characterName || user.displayName} (Kamu)`
+                        : remoteMatch?.characterName || memberMeta?.characterName || `Siswa #${id}`;
+                      const lvl = isMe ? user.level : remoteMatch?.level || memberMeta?.level || 1;
+                      const memberIsland = isMe
+                        ? islandSlug
+                        : remoteMatch?.islandSlug || memberMeta?.islandSlug || party.islandSlug;
+                      const sameIsland = memberIsland === islandSlug;
+                      return (
+                        <div
+                          key={id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-800 border border-emerald-100"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`h-2 w-2 rounded-full shrink-0 ${
+                                isMe || remoteMatch || memberMeta?.isOnline
+                                  ? 'bg-emerald-500'
+                                  : 'bg-slate-300'
+                              }`}
+                            />
+                            <span className="truncate">{displayName}</span>
+                            {memberIsland && (
+                              <span
+                                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                  sameIsland
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {getIslandLabel(memberIsland)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {!isMe && memberIsland && !sameIsland && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActivePanel(null);
+                                  switchIsland(memberIsland);
+                                }}
+                                className="rounded-md bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-blue-700 cursor-pointer"
+                              >
+                                Ikut ke Pulau
+                              </button>
+                            )}
+                            <span className="text-slate-500">Lv.{lvl}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const questTitle =
+                        quests.find((q) => q.islandSlug === islandSlug)?.title || 'Tantangan Pulau';
+                      void handleInvitePartyQuest(questTitle);
+                    }}
+                    className="w-full rounded-xl bg-blue-700 py-2.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
+                  >
+                    Ajak Kelompok Langsung ke Pulau Ini ({getIslandLabel(islandSlug)})
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+                    <div className="font-bold text-sm text-slate-900">Buat Kelompok Baru</div>
+                    <p className="text-xs text-slate-600">
+                      Dapatkan kode tim 6 karakter untuk dibagikan kepada teman sekelas.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={partyBusy}
+                      onClick={() => void handleCreateParty()}
+                      className="w-full rounded-lg bg-blue-700 py-2 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {partyBusy ? 'Memproses...' : 'Buat Kode Kelompok'}
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+                    <div className="font-bold text-sm text-slate-900">Gabung Kode Kelompok</div>
+                    <input
+                      type="text"
+                      placeholder="Contoh: TIM-123"
+                      value={partyInput}
+                      onChange={(e) => setPartyInput(e.target.value.toUpperCase())}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !partyBusy) {
+                          void handleJoinParty();
+                        }
+                      }}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono-tabular focus:border-blue-600 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={partyBusy}
+                      onClick={() => void handleJoinParty()}
+                      className="w-full rounded-lg bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      {partyBusy ? 'Memproses...' : 'Gabung Kelompok'}
+                    </button>
                   </div>
                 </div>
               )}
@@ -4860,6 +5026,15 @@ export function GamePlayView({
       {activePanel === 'islands' && (
         <ModalShell title="Pilih Pulau & Progres Level (Lv.1–10)" onClose={() => setActivePanel(null)}>
           <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-950">
+              <span>
+                <strong>Multiplayer Terbuka Aktif:</strong> Semua pemain di level yang sama langsung
+                bermain bersama tanpa kode tim.
+              </span>
+              <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-extrabold text-white tabular-nums shrink-0">
+                {totalOnlineAllLevels} Online Total
+              </span>
+            </div>
             <p className="text-xs text-slate-600 leading-relaxed">
               Selesaikan tantangan tiap level (<strong>Misi Utama + 19 Pos Tantangan</strong>) agar
               level berikutnya terbuka secara <strong>normal</strong> (misal lulus Level 1 langsung
@@ -4873,7 +5048,8 @@ export function GamePlayView({
                 const unlocked = isIslandUnlocked(tab.slug);
                 const isHere = islandSlug === tab.slug;
                 const st = getIslandTargetStatus(tab.slug);
-                const liveCount = isHere ? playerCount : (islandCounts[tab.slug] ?? 0);
+                const liveList = getPlayersForIsland(tab.slug);
+                const liveCount = getCountForIsland(tab.slug);
                 const isFull = liveCount >= maxPlayers;
 
                 return (
@@ -4897,10 +5073,12 @@ export function GamePlayView({
                             className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
                               isFull
                                 ? 'bg-rose-100 text-rose-700'
-                                : 'bg-emerald-100 text-emerald-700'
+                                : liveCount > 0
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-100 text-slate-600'
                             }`}
                           >
-                            {liveCount}/{maxPlayers} {isFull ? 'Penuh' : 'Pemain'}
+                            {liveCount}/{maxPlayers} {isFull ? 'Penuh' : 'Online'}
                           </span>
                         </div>
                         <span
@@ -4919,6 +5097,35 @@ export function GamePlayView({
                         {islandObj?.description ||
                           'Jelajahi gedung bertingkat, tantangan hitung cepat, dan misi karakter.'}
                       </p>
+                      {liveList.length > 0 && (
+                        <div className="rounded-lg border border-cyan-200 bg-cyan-50/70 p-2 space-y-1">
+                          <div className="text-[10px] font-extrabold text-cyan-900">
+                            Pemain Aktif Sekarang ({liveList.length}):
+                          </div>
+                          <div className="space-y-0.5 max-h-20 overflow-y-auto">
+                            {liveList.map((p) => {
+                              const isMe = p.userId === effectiveMyUserId;
+                              return (
+                                <div
+                                  key={`${tab.slug}-isl-${p.userId}`}
+                                  className="flex items-center justify-between text-[10px] font-semibold text-slate-800"
+                                >
+                                  <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" />
+                                    <span className="truncate">
+                                      {p.characterName}
+                                      {isMe ? ' (Kamu)' : ''}
+                                    </span>
+                                  </span>
+                                  <span className="shrink-0 font-mono-tabular text-cyan-800">
+                                    Lv.{p.level} · {p.xp} XP
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                       {isHere && st.missingStations.length > 0 && (
                         <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[10px] font-semibold text-amber-950">
                           Sisa target di pulau ini:{' '}
@@ -4956,10 +5163,16 @@ export function GamePlayView({
                           className={`w-full rounded-lg py-2 text-xs font-bold cursor-pointer ${
                             isFull
                               ? 'bg-rose-600 text-white hover:bg-rose-700'
-                              : 'bg-blue-700 text-white hover:bg-blue-800'
+                              : liveCount > 0
+                                ? 'bg-cyan-700 text-white hover:bg-cyan-800'
+                                : 'bg-blue-700 text-white hover:bg-blue-800'
                           }`}
                         >
-                          {isFull ? 'Level Penuh (20/20) · Cek Alternatif' : 'Kunjungi Pulau Ini'}
+                          {isFull
+                            ? 'Level Penuh (20/20) · Cek Alternatif'
+                            : liveCount > 0
+                              ? `Gabung Main Bersama (${liveCount} Online) →`
+                              : 'Kunjungi Pulau Ini'}
                         </button>
                       ) : (
                         <>

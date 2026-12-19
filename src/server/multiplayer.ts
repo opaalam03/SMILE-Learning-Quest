@@ -340,20 +340,51 @@ export class SmileQuestMultiplayerServer {
 
   public getActiveStats() {
     const islandCounts: Record<string, number> = {};
+    const islandPlayers: Record<
+      string,
+      Array<{
+        userId: number;
+        characterName: string;
+        level: number;
+        xp: number;
+        islandSlug: string;
+        partyCode: string | null;
+      }>
+    > = {};
     for (const slug of ALL_ISLAND_SLUGS) {
       islandCounts[slug] = 0;
+      islandPlayers[slug] = [];
     }
     const seenUserIds = new Set<number>();
     for (const room of this.rooms.values()) {
       for (const p of room.values()) {
         seenUserIds.add(p.userId);
         islandCounts[p.islandSlug] = (islandCounts[p.islandSlug] || 0) + 1;
+        islandPlayers[p.islandSlug]?.push({
+          userId: p.userId,
+          characterName: p.characterName,
+          level: p.level,
+          xp: p.xp,
+          islandSlug: p.islandSlug,
+          partyCode: p.partyCode,
+        });
       }
     }
     for (const ext of this.externalPlayers.values()) {
       if (seenUserIds.has(ext.userId)) continue;
       seenUserIds.add(ext.userId);
       islandCounts[ext.islandSlug] = (islandCounts[ext.islandSlug] || 0) + 1;
+      islandPlayers[ext.islandSlug]?.push({
+        userId: ext.userId,
+        characterName: ext.characterName,
+        level: ext.level,
+        xp: ext.xp,
+        islandSlug: ext.islandSlug,
+        partyCode: ext.partyCode,
+      });
+    }
+    for (const slug of ALL_ISLAND_SLUGS) {
+      islandPlayers[slug].sort((a, b) => b.xp - a.xp || b.level - a.level || a.userId - b.userId);
     }
     const activeRooms = new Set<string>(this.rooms.keys());
     for (const ext of this.externalPlayers.values()) {
@@ -364,6 +395,7 @@ export class SmileQuestMultiplayerServer {
       roomCount: activeRooms.size,
       maxPlayers: MAX_PLAYERS_PER_ROOM,
       islandCounts,
+      islandPlayers,
     };
   }
 
@@ -465,6 +497,7 @@ export class SmileQuestMultiplayerServer {
       type: 'room:counts',
       maxPlayers: MAX_PLAYERS_PER_ROOM,
       islandCounts: stats.islandCounts,
+      islandPlayers: stats.islandPlayers,
       totalOnline: stats.totalOnline,
     });
     for (const s of this.clientsByUserId.values()) {
@@ -491,6 +524,7 @@ export class SmileQuestMultiplayerServer {
           players,
           party,
           islandCounts: stats.islandCounts,
+          islandPlayers: stats.islandPlayers,
         }),
       );
     }

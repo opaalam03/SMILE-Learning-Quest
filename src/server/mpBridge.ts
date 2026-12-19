@@ -287,10 +287,32 @@ export async function processHttpMultiplayerHeartbeat(
 
   const refreshed = await fetchAllLiveMpPlayers();
   const nextCounts: Record<string, number> = {};
-  for (const slug of ALL_ISLAND_SLUGS) nextCounts[slug] = 0;
+  const nextPlayersByIsland: Record<
+    string,
+    Array<{
+      userId: number;
+      characterName: string;
+      level: number;
+      xp: number;
+      islandSlug: string;
+      partyCode: string | null;
+    }>
+  > = {};
+  for (const slug of ALL_ISLAND_SLUGS) {
+    nextCounts[slug] = 0;
+    nextPlayersByIsland[slug] = [];
+  }
   const roomPlayers = [];
   for (const r of refreshed) {
     nextCounts[r.islandSlug] = (nextCounts[r.islandSlug] || 0) + 1;
+    nextPlayersByIsland[r.islandSlug]?.push({
+      userId: r.userId,
+      characterName: r.characterName,
+      level: r.level,
+      xp: r.xp,
+      islandSlug: r.islandSlug,
+      partyCode: r.partyCode,
+    });
     if (r.islandSlug === requestedIsland) {
       roomPlayers.push({
         userId: r.userId,
@@ -310,6 +332,9 @@ export async function processHttpMultiplayerHeartbeat(
       });
     }
   }
+  for (const slug of ALL_ISLAND_SLUGS) {
+    nextPlayersByIsland[slug].sort((a, b) => b.xp - a.xp || b.level - a.level || a.userId - b.userId);
+  }
 
   return {
     full: false as const,
@@ -319,6 +344,7 @@ export async function processHttpMultiplayerHeartbeat(
     maxPlayers: MAX_PLAYERS_PER_ROOM,
     players: roomPlayers,
     islandCounts: nextCounts,
+    islandPlayers: nextPlayersByIsland,
   };
 }
 

@@ -61,7 +61,21 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
 
   app.get('/api/multiplayer/rooms', async (_req, res) => {
     const stats = mpServer.getActiveStats();
-    let islandCounts = { ...stats.islandCounts };
+    const islandCounts = { ...stats.islandCounts };
+    const islandPlayers: Record<
+      string,
+      Array<{
+        userId: number;
+        characterName: string;
+        level: number;
+        xp: number;
+        islandSlug: string;
+        partyCode: string | null;
+      }>
+    > = {};
+    for (const slug of ALL_ISLAND_SLUGS) {
+      islandPlayers[slug] = [...(stats.islandPlayers?.[slug] || [])];
+    }
     let totalOnline = stats.totalOnline;
     try {
       if (hasSqlConfig()) {
@@ -71,10 +85,26 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
           for (const slug of ALL_ISLAND_SLUGS) merged[slug] = 0;
           for (const row of liveRows) {
             merged[row.islandSlug] = (merged[row.islandSlug] || 0) + 1;
+            const list = islandPlayers[row.islandSlug] || [];
+            if (!list.some((p) => p.userId === row.userId)) {
+              list.push({
+                userId: row.userId,
+                characterName: row.characterName,
+                level: row.level,
+                xp: row.xp,
+                islandSlug: row.islandSlug,
+                partyCode: row.partyCode,
+              });
+              islandPlayers[row.islandSlug] = list;
+            }
           }
-          // Keep whichever count is higher per island during transition
           for (const slug of ALL_ISLAND_SLUGS) {
-            islandCounts[slug] = Math.max(islandCounts[slug] || 0, merged[slug] || 0);
+            islandPlayers[slug].sort((a, b) => b.xp - a.xp || b.level - a.level || a.userId - b.userId);
+            islandCounts[slug] = Math.max(
+              islandCounts[slug] || 0,
+              merged[slug] || 0,
+              islandPlayers[slug].length,
+            );
           }
           totalOnline = Math.max(totalOnline, liveRows.length);
         }
@@ -87,6 +117,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       maxPlayers: stats.maxPlayers ?? MAX_PLAYERS_PER_ROOM,
       totalOnline,
       islandCounts,
+      islandPlayers,
     });
   });
 

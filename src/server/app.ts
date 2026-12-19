@@ -11,6 +11,17 @@ const SERVERLESS_MP_FALLBACK = {
       roomCount: 0,
       maxPlayers: 20,
       islandCounts: {} as Record<string, number>,
+      islandPlayers: {} as Record<
+        string,
+        Array<{
+          userId: number;
+          characterName: string;
+          level: number;
+          xp: number;
+          islandSlug: string;
+          partyCode: string | null;
+        }>
+      >,
     };
   },
   syncPlayerProfile(

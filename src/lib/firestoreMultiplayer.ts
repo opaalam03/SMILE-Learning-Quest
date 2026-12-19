@@ -307,12 +307,41 @@ export function subscribeIslandPresence(
   );
 }
 
-export async function fetchMpIslandCounts(): Promise<Record<string, number>> {
-  const counts: Record<string, number> = {};
-  for (const slug of ALLOWED_ISLANDS) counts[slug] = 0;
+export interface IslandDirectoryPlayer {
+  userId: number;
+  characterName: string;
+  level: number;
+  xp: number;
+  islandSlug: string;
+  partyCode: string | null;
+}
 
-  const fbUser = auth.currentUser;
-  if (!hasFirebaseMpAuth(fbUser)) return counts;
+export interface IslandDirectorySnapshot {
+  counts: Record<string, number>;
+  playersByIsland: Record<string, IslandDirectoryPlayer[]>;
+  totalOnline: number;
+}
+
+export async function fetchMpIslandDirectory(): Promise<IslandDirectorySnapshot> {
+  const counts: Record<string, number> = {};
+  const playersByIsland: Record<string, IslandDirectoryPlayer[]> = {};
+  for (const slug of ALLOWED_ISLANDS) {
+    counts[slug] = 0;
+    playersByIsland[slug] = [];
+  }
+
+  let fbUser = auth.currentUser;
+  if (!hasFirebaseMpAuth(fbUser)) {
+    try {
+      await auth.authStateReady();
+      fbUser = auth.currentUser;
+    } catch {
+      // ignore
+    }
+  }
+  if (!hasFirebaseMpAuth(fbUser)) {
+    return { counts, playersByIsland, totalOnline: 0 };
+  }
 
   try {
     const snap = await getDocs(
@@ -331,6 +360,8 @@ export async function fetchMpIslandCounts(): Promise<Record<string, number>> {
         serverClockOffsetMs = now - updatedRaw.toMillis();
       }
     }
+    let totalOnline = 0;
+    const seenByIsland = new Map<string, Set<number>>();
     for (const d of snap.docs) {
       const raw = d.data();
       const updatedRaw = raw.updatedAt;
@@ -339,13 +370,41 @@ export async function fetchMpIslandCounts(): Promise<Record<string, number>> {
         continue;
       }
       const slug = sanitizeMpIslandSlug(String(raw.islandSlug || 'smile-central'));
+      const slotId = Number(raw.slotId);
+      const safeUserId = Number.isFinite(slotId) && slotId > 0 ? slotId : computeStableSlotId(d.id);
+      let seen = seenByIsland.get(slug);
+      if (!seen) {
+        seen = new Set<number>();
+        seenByIsland.set(slug, seen);
+      }
+      if (seen.has(safeUserId)) continue;
+      seen.add(safeUserId);
+
+      const partyCodeRaw = typeof raw.partyCode === 'string' && raw.partyCode.trim() ? raw.partyCode.trim() : null;
+      playersByIsland[slug].push({
+        userId: safeUserId,
+        characterName: String(raw.characterName || 'Petualang'),
+        level: Number(raw.level || 1),
+        xp: Number(raw.xp || 0),
+        islandSlug: slug,
+        partyCode: partyCodeRaw,
+      });
       counts[slug] = (counts[slug] || 0) + 1;
+      totalOnline += 1;
     }
-    return counts;
+    for (const slug of ALLOWED_ISLANDS) {
+      playersByIsland[slug].sort((a, b) => b.xp - a.xp || b.level - a.level || a.userId - b.userId);
+    }
+    return { counts, playersByIsland, totalOnline };
   } catch (error) {
     captureFirestoreContext(error, OperationType.LIST, 'mp_presence');
-    return counts;
+    return { counts, playersByIsland, totalOnline: 0 };
   }
+}
+
+export async function fetchMpIslandCounts(): Promise<Record<string, number>> {
+  const dir = await fetchMpIslandDirectory();
+  return dir.counts;
 }
 
 function generatePartyCode(): string {
