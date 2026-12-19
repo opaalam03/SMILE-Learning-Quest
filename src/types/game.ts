@@ -181,5 +181,7 @@ export interface PartyState {
     userId: number;
     characterName: string;
     level: number;
+    islandSlug?: string;
+    isOnline?: boolean;
   }>;
 }

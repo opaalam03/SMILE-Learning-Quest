@@ -25,7 +25,16 @@ import {
 } from './firebase';
 
 export const FIRESTORE_MP_MAX_PLAYERS = 20;
-const STALE_PRESENCE_MS = 28000;
+const STALE_PRESENCE_MS = 60000;
+let serverClockOffsetMs: number | null = null;
+
+function isPresenceFresh(updatedRaw: unknown, nowMs: number, hasPendingWrites = false): boolean {
+  if (!(updatedRaw instanceof Timestamp)) {
+    return hasPendingWrites || serverClockOffsetMs === null;
+  }
+  const estimatedServerNow = serverClockOffsetMs !== null ? nowMs - serverClockOffsetMs : nowMs;
+  return estimatedServerNow - updatedRaw.toMillis() <= STALE_PRESENCE_MS;
+}
 
 const ALLOWED_ISLANDS = new Set<string>([
   'smile-central',
@@ -232,16 +241,28 @@ export function subscribeIslandPresence(
       const players: RoomPlayer[] = [];
       const latestEmotes: Array<{ userId: number; emoteId: string; atMs: number }> = [];
 
+      const myUid = auth.currentUser?.uid;
       for (const docSnap of snap.docs) {
         const raw = docSnap.data();
         const updatedRaw = raw.updatedAt;
-        const updatedAtMs =
-          updatedRaw instanceof Timestamp
-            ? updatedRaw.toMillis()
-            : snap.metadata.hasPendingWrites
-              ? now
-              : now;
-        if (updatedRaw instanceof Timestamp && now - updatedAtMs > STALE_PRESENCE_MS) {
+        if (
+          myUid &&
+          docSnap.id === myUid &&
+          updatedRaw instanceof Timestamp &&
+          !docSnap.metadata.hasPendingWrites
+        ) {
+          serverClockOffsetMs = now - updatedRaw.toMillis();
+        }
+      }
+
+      for (const docSnap of snap.docs) {
+        const raw = docSnap.data();
+        const updatedRaw = raw.updatedAt;
+        const isMine = Boolean(myUid && docSnap.id === myUid);
+        if (
+          !isMine &&
+          !isPresenceFresh(updatedRaw, now, snap.metadata.hasPendingWrites)
+        ) {
           continue;
         }
         const userId = Number(raw.slotId);
@@ -296,10 +317,19 @@ export async function fetchMpIslandCounts(): Promise<Record<string, number>> {
   try {
     const snap = await getDocs(query(collection(db, 'mp_presence'), limit(80)));
     const now = Date.now();
+    const myUid = auth.currentUser?.uid;
     for (const d of snap.docs) {
       const raw = d.data();
       const updatedRaw = raw.updatedAt;
-      if (updatedRaw instanceof Timestamp && now - updatedRaw.toMillis() > STALE_PRESENCE_MS) {
+      if (myUid && d.id === myUid && updatedRaw instanceof Timestamp && !d.metadata.hasPendingWrites) {
+        serverClockOffsetMs = now - updatedRaw.toMillis();
+      }
+    }
+    for (const d of snap.docs) {
+      const raw = d.data();
+      const updatedRaw = raw.updatedAt;
+      const isMine = Boolean(myUid && d.id === myUid);
+      if (!isMine && !isPresenceFresh(updatedRaw, now, d.metadata.hasPendingWrites)) {
         continue;
       }
       const slug = sanitizeMpIslandSlug(String(raw.islandSlug || 'smile-central'));
@@ -362,7 +392,9 @@ export async function createMpParty(islandSlug: string): Promise<string> {
   throw new Error('Gagal membuat kode kelompok unik. Silakan coba lagi.');
 }
 
-export async function joinMpParty(rawCode: string): Promise<string> {
+export async function joinMpParty(
+  rawCode: string,
+): Promise<{ code: string; islandSlug: string }> {
   const { user: fbUser, anonDisabled } = await getSignedInMpUser(true);
   if (!fbUser) {
     throw new Error(
@@ -382,11 +414,12 @@ export async function joinMpParty(rawCode: string): Promise<string> {
       throw new Error(`Kode kelompok ${code} tidak ditemukan atau sudah bubar.`);
     }
     const data = snap.data();
+    const partyIsland = sanitizeMpIslandSlug(String(data.islandSlug || 'smile-central'));
     const members = Array.isArray(data.memberUids)
       ? data.memberUids.map((v) => String(v))
       : [];
     if (members.includes(fbUser.uid)) {
-      return code;
+      return { code, islandSlug: partyIsland };
     }
     if (members.length >= 4) {
       throw new Error('Kelompok sudah penuh (maksimal 4 pemain).');
@@ -395,7 +428,7 @@ export async function joinMpParty(rawCode: string): Promise<string> {
       memberUids: [...members, fbUser.uid],
       updatedAt: serverTimestamp(),
     });
-    return code;
+    return { code, islandSlug: partyIsland };
   } catch (error) {
     if (
       error instanceof Error &&
@@ -485,13 +518,104 @@ export function subscribeMpParty(
 
   let active = true;
   let lastInviteSeq: number | null = null;
-  const profileCache = new Map<string, { userId: number; characterName: string; level: number }>();
+  let latestMemberUids: string[] = [];
+  let latestPartyIsland = 'smile-central';
+
+  type MemberMeta = {
+    userId: number;
+    characterName: string;
+    level: number;
+    islandSlug?: string;
+    isOnline?: boolean;
+  };
+  const profileCache = new Map<string, MemberMeta>();
+  const memberUnsubs = new Map<string, () => void>();
+
+  const emitParty = () => {
+    if (!active || latestMemberUids.length === 0) return;
+    const members = latestMemberUids.map((u) => {
+      const cached = profileCache.get(u);
+      return (
+        cached || {
+          userId: computeStableSlotId(u),
+          characterName: 'Teman Tim',
+          level: 1,
+          isOnline: false,
+        }
+      );
+    });
+    onPartyChange({
+      code: normalized,
+      islandSlug: latestPartyIsland,
+      memberIds: members.map((m) => m.userId),
+      members,
+    });
+  };
+
+  const syncMemberSubscriptions = (uids: string[]) => {
+    const targetSet = new Set(uids);
+    for (const [u, unsubMember] of memberUnsubs.entries()) {
+      if (!targetSet.has(u)) {
+        unsubMember();
+        memberUnsubs.delete(u);
+      }
+    }
+    for (const u of uids) {
+      if (memberUnsubs.has(u)) continue;
+      const unsubMember = onSnapshot(
+        doc(db, 'mp_presence', u),
+        (pSnap) => {
+          if (!active) return;
+          if (pSnap.exists()) {
+            const pData = pSnap.data();
+            const now = Date.now();
+            if (u === myUid && pData.updatedAt instanceof Timestamp && !pSnap.metadata.hasPendingWrites) {
+              serverClockOffsetMs = now - pData.updatedAt.toMillis();
+            }
+            const online =
+              u === myUid ||
+              isPresenceFresh(pData.updatedAt, now, pSnap.metadata.hasPendingWrites);
+            profileCache.set(u, {
+              userId: Number(pData.slotId || computeStableSlotId(u)),
+              characterName: String(pData.characterName || 'Siswa'),
+              level: Number(pData.level || 1),
+              islandSlug: sanitizeMpIslandSlug(String(pData.islandSlug || latestPartyIsland)),
+              isOnline: online,
+            });
+          } else {
+            profileCache.set(u, {
+              userId: computeStableSlotId(u),
+              characterName: 'Teman Tim',
+              level: 1,
+              isOnline: false,
+            });
+          }
+          emitParty();
+        },
+        () => {
+          if (!active) return;
+          if (!profileCache.has(u)) {
+            profileCache.set(u, {
+              userId: computeStableSlotId(u),
+              characterName: 'Teman Tim',
+              level: 1,
+              isOnline: false,
+            });
+            emitParty();
+          }
+        },
+      );
+      memberUnsubs.set(u, unsubMember);
+    }
+  };
 
   const unsub = onSnapshot(
     doc(db, 'mp_parties', normalized),
-    async (snap) => {
+    (snap) => {
       if (!active) return;
       if (!snap.exists()) {
+        latestMemberUids = [];
+        syncMemberSubscriptions([]);
         onPartyChange(null);
         return;
       }
@@ -500,9 +624,14 @@ export function subscribeMpParty(
         ? raw.memberUids.map((v) => String(v))
         : [];
       if (!memberUids.includes(myUid)) {
+        latestMemberUids = [];
+        syncMemberSubscriptions([]);
         onPartyChange(null);
         return;
       }
+
+      latestMemberUids = memberUids;
+      latestPartyIsland = sanitizeMpIslandSlug(String(raw.islandSlug || 'smile-central'));
 
       const seq = Number(raw.inviteSeq || 0);
       if (lastInviteSeq === null) {
@@ -511,62 +640,14 @@ export function subscribeMpParty(
         lastInviteSeq = seq;
         const title = String(raw.inviteQuestTitle || '').trim();
         const fromName = String(raw.inviteFromName || 'Teman').trim();
-        const inviteIsland = sanitizeMpIslandSlug(String(raw.islandSlug || 'smile-central'));
+        const inviteIsland = latestPartyIsland;
         if (title) {
           onChallengeInvite({ fromName, questTitle: title, islandSlug: inviteIsland });
         }
       }
 
-      const missingUids = memberUids.filter((u) => !profileCache.has(u));
-      if (missingUids.length > 0) {
-        await Promise.all(
-          missingUids.map(async (u) => {
-            try {
-              const pSnap = await getDoc(doc(db, 'mp_presence', u));
-              if (pSnap.exists()) {
-                const pData = pSnap.data();
-                profileCache.set(u, {
-                  userId: Number(pData.slotId || computeStableSlotId(u)),
-                  characterName: String(pData.characterName || 'Siswa'),
-                  level: Number(pData.level || 1),
-                });
-              } else {
-                profileCache.set(u, {
-                  userId: computeStableSlotId(u),
-                  characterName: 'Teman Tim',
-                  level: 1,
-                });
-              }
-            } catch {
-              profileCache.set(u, {
-                userId: computeStableSlotId(u),
-                characterName: 'Teman Tim',
-                level: 1,
-              });
-            }
-          }),
-        );
-      }
-
-      if (!active) return;
-
-      const members = memberUids.map((u) => {
-        const cached = profileCache.get(u);
-        return (
-          cached || {
-            userId: computeStableSlotId(u),
-            characterName: 'Teman Tim',
-            level: 1,
-          }
-        );
-      });
-
-      onPartyChange({
-        code: normalized,
-        islandSlug: sanitizeMpIslandSlug(String(raw.islandSlug || 'smile-central')),
-        memberIds: members.map((m) => m.userId),
-        members,
-      });
+      syncMemberSubscriptions(memberUids);
+      emitParty();
     },
     (error) => {
       captureFirestoreContext(error, OperationType.GET, `mp_parties/${normalized}`);
@@ -576,6 +657,10 @@ export function subscribeMpParty(
   return () => {
     active = false;
     unsub();
+    for (const unsubMember of memberUnsubs.values()) {
+      unsubMember();
+    }
+    memberUnsubs.clear();
   };
 }
 

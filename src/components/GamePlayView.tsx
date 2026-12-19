@@ -284,8 +284,24 @@ export function GamePlayView({
   const [partyNeedsGoogle, setPartyNeedsGoogle] = useState(false);
   const [httpPartyCode, setHttpPartyCode] = useState<string | null>(null);
   const httpPartyInviteSeqRef = useRef<number>(0);
+  const [fbAuthUid, setFbAuthUid] = useState<string | null>(() => auth.currentUser?.uid || null);
+  const [pendingPartyInvite, setPendingPartyInvite] = useState<{
+    fromName: string;
+    questTitle: string;
+    islandSlug: string;
+    islandLabel: string;
+  } | null>(null);
   const [latestEmote, setLatestEmote] = useState<{ userId: number; text: string; seq: number } | null>(null);
   const emoteSeqRef = useRef(0);
+  const lastSentInviteAtRef = useRef<number>(0);
+  const handleIncomingPartyInviteRef = useRef<
+    (fromName: string, questTitle: string, targetSlug: string) => void
+  >(() => {});
+
+  const getIslandLabel = useCallback((slug?: string | null): string => {
+    if (!slug) return 'Lv.1 Central';
+    return ARCHIPELAGO_TABS.find((t) => t.slug === slug)?.label || slug;
+  }, []);
 
   // Interaction & UI modals
   const [nearbyHotspot, setNearbyHotspot] = useState<InteractiveHotspot | null>(null);
@@ -902,7 +918,7 @@ export function GamePlayView({
 
   // Refresh live capacity counts on mount, periodically, and when Island/Party panels open
   const refreshRoomCounts = useCallback(() => {
-    if (mpModeRef.current === 'firestore' && auth.currentUser?.emailVerified) {
+    if (mpModeRef.current === 'firestore' && hasFirebaseMpAuth(auth.currentUser)) {
       void fetchMpIslandCounts().then((counts) => {
         setIslandCounts(counts);
         setMaxPlayers(FIRESTORE_MP_MAX_PLAYERS);
@@ -1224,9 +1240,10 @@ export function GamePlayView({
               });
             }
           } else if (msg.type === 'party:challenge_ping') {
-            showToast(
-              `${String(msg.fromName)} mengajak kelompok mengerjakan: ${String(msg.questTitle)}`,
-            );
+            const fromName = String(msg.fromName || 'Teman');
+            const questTitle = String(msg.questTitle || 'Tantangan Pulau');
+            const targetIsland = String(msg.islandSlug || islandSlugRef.current);
+            handleIncomingPartyInviteRef.current(fromName, questTitle, targetIsland);
           } else if (msg.type === 'error') {
             setPartyBusy(false);
             const errMsg = String(msg.message || 'Terjadi kendala koneksi room.');
@@ -1268,6 +1285,7 @@ export function GamePlayView({
 
     const unsubFbAuth = onAuthStateChanged(auth, (fbU) => {
       if (closedByUnmount) return;
+      setFbAuthUid(fbU?.uid || null);
       if (
         hasFirebaseMpAuth(fbU) &&
         (mpModeRef.current === 'http' || (wsBlockedOnHost && mpModeRef.current === 'none'))
@@ -1434,6 +1452,7 @@ export function GamePlayView({
     );
 
     pushPresence(true);
+    refreshRoomCounts();
     syncTimer = setInterval(() => pushPresence(false), 1000);
 
     const handleBeforeUnload = () => {
@@ -1448,7 +1467,7 @@ export function GamePlayView({
       if (syncTimer) clearInterval(syncTimer);
       unsubPresence();
     };
-  }, [mpMode, islandSlug, showToast]);
+  }, [mpMode, islandSlug, fbAuthUid, showToast, refreshRoomCounts]);
 
   // Clean up Firestore multiplayer presence when leaving GamePlayView completely
   useEffect(() => {
@@ -1483,9 +1502,7 @@ export function GamePlayView({
         },
         (invite) => {
           if (!active) return;
-          const msg = `${invite.fromName} mengajak kelompok mengerjakan: ${invite.questTitle}`;
-          setPartyNotice({ type: 'success', text: msg });
-          showToast(msg);
+          handleIncomingPartyInviteRef.current(invite.fromName, invite.questTitle, invite.islandSlug);
         },
       );
     };
@@ -1502,7 +1519,7 @@ export function GamePlayView({
       unsubAuth();
       unsub();
     };
-  }, [fsPartyCode, showToast]);
+  }, [fsPartyCode]);
 
   // Poll active HTTP study party for classroom accounts when WebSocket is unavailable
   useEffect(() => {
@@ -1528,9 +1545,9 @@ export function GamePlayView({
         const seq = Number(res.party.inviteSeq || 0);
         if (seq > httpPartyInviteSeqRef.current && res.party.inviteQuestTitle) {
           httpPartyInviteSeqRef.current = seq;
-          const msg = `${res.party.inviteFromName || 'Teman'} mengajak kelompok mengerjakan: ${res.party.inviteQuestTitle}`;
-          setPartyNotice({ type: 'success', text: msg });
-          showToast(msg);
+          const targetSlug = res.party.islandSlug || islandSlugRef.current;
+          const fromName = res.party.inviteFromName || 'Teman';
+          handleIncomingPartyInviteRef.current(fromName, res.party.inviteQuestTitle, targetSlug);
         }
       } catch {
         // ignore transient poll error
@@ -1543,7 +1560,7 @@ export function GamePlayView({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [httpPartyCode, fsPartyCode, showToast]);
+  }, [httpPartyCode, fsPartyCode]);
 
   const getIslandTargetStatus = useCallback(
     (targetSlug: string) => {
@@ -1716,6 +1733,48 @@ export function GamePlayView({
       maxPlayers,
     ],
   );
+
+  handleIncomingPartyInviteRef.current = (fromName: string, questTitle: string, targetSlug: string) => {
+    const safeTarget = targetSlug || islandSlugRef.current;
+    const targetLabel = getIslandLabel(safeTarget);
+    // Avoid double-triggering on the inviter's own device right after sending
+    if (Date.now() - lastSentInviteAtRef.current < 3500 && safeTarget === islandSlugRef.current) {
+      return;
+    }
+
+    if (safeTarget !== islandSlugRef.current) {
+      if (isIslandUnlocked(safeTarget)) {
+        setPendingPartyInvite(null);
+        setActivePanel(null);
+        switchIsland(safeTarget);
+        const msg = `${fromName} mengajak kelompok — langsung menuju ${targetLabel}!`;
+        setPartyNotice({ type: 'success', text: msg });
+        showToast(msg);
+      } else {
+        const msg = `${fromName} mengajak ke ${targetLabel}, tetapi pulau tersebut masih terkunci untuk levelmu.`;
+        setPendingPartyInvite({
+          fromName,
+          questTitle,
+          islandSlug: safeTarget,
+          islandLabel: targetLabel,
+        });
+        setPartyNotice({ type: 'error', text: msg });
+        showToast(msg);
+      }
+      return;
+    }
+
+    setPendingPartyInvite(null);
+    setActivePanel((prev) => (prev === 'party' ? null : prev));
+    if (mpModeRef.current === 'firestore') {
+      fsTriggerSyncRef.current?.(true);
+    } else if (mpModeRef.current === 'http') {
+      httpSyncTriggerRef.current?.();
+    }
+    const msg = `${fromName} mengajak kelompok di ${targetLabel}: ${questTitle}!`;
+    setPartyNotice({ type: 'success', text: msg });
+    showToast(msg);
+  };
 
   const handleSaveAndExit = async () => {
     setSavingExit(true);
@@ -2235,25 +2294,44 @@ export function GamePlayView({
         if (mpModeRef.current !== 'ws') {
           setMpMode('firestore');
         }
-        const code = await joinMpParty(cleanedCode);
+        const joined = await joinMpParty(cleanedCode);
         const fbSlotId =
           wsMyUserId && wsMyUserId > 0
             ? wsMyUserId
             : computeStableSlotId(auth.currentUser?.uid || user.uid, user.id > 0 ? user.id : undefined);
-        setFsPartyCode(code);
-        fsPartyCodeRef.current = code;
+        setFsPartyCode(joined.code);
+        fsPartyCodeRef.current = joined.code;
         setHttpPartyCode(null);
         setPartyInput('');
+        const targetIsland = joined.islandSlug || islandSlug;
         setParty({
-          code,
-          islandSlug,
+          code: joined.code,
+          islandSlug: targetIsland,
           memberIds: [fbSlotId],
-          members: [{ userId: fbSlotId, characterName: myName, level: user.level }],
+          members: [
+            {
+              userId: fbSlotId,
+              characterName: myName,
+              level: user.level,
+              islandSlug: targetIsland,
+              isOnline: true,
+            },
+          ],
         });
-        fsTriggerSyncRef.current?.(true);
-        const msg = `Berhasil bergabung ke Kelompok ${code}!`;
-        setPartyNotice({ type: 'success', text: msg });
-        showToast(msg);
+        if (targetIsland !== islandSlug && isIslandUnlocked(targetIsland)) {
+          switchIsland(targetIsland);
+          const msg = `Berhasil bergabung ke Kelompok ${joined.code} dan masuk ke ${getIslandLabel(targetIsland)}!`;
+          setPartyNotice({ type: 'success', text: msg });
+          showToast(msg);
+        } else {
+          fsTriggerSyncRef.current?.(true);
+          const msg =
+            targetIsland !== islandSlug
+              ? `Berhasil bergabung ke Kelompok ${joined.code}! Kelompok ini sedang di ${getIslandLabel(targetIsland)}.`
+              : `Berhasil bergabung ke Kelompok ${joined.code}!`;
+          setPartyNotice({ type: 'success', text: msg });
+          showToast(msg);
+        }
         return;
       }
 
@@ -2285,9 +2363,17 @@ export function GamePlayView({
       httpPartyInviteSeqRef.current = Number(res.party.inviteSeq || 0);
       setPartyInput('');
       setParty(res.party);
-      const msg = `Berhasil bergabung ke Kelompok ${res.party.code}!`;
-      setPartyNotice({ type: 'success', text: msg });
-      showToast(msg);
+      const httpIsland = res.party.islandSlug;
+      if (httpIsland && httpIsland !== islandSlug && isIslandUnlocked(httpIsland)) {
+        switchIsland(httpIsland);
+        const msg = `Berhasil bergabung ke Kelompok ${res.party.code} di ${getIslandLabel(httpIsland)}!`;
+        setPartyNotice({ type: 'success', text: msg });
+        showToast(msg);
+      } else {
+        const msg = `Berhasil bergabung ke Kelompok ${res.party.code}!`;
+        setPartyNotice({ type: 'success', text: msg });
+        showToast(msg);
+      }
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : '';
       const serverBlocked =
@@ -2354,14 +2440,33 @@ export function GamePlayView({
     setPartyNotice(null);
     await auth.authStateReady().catch(() => {});
     const activeCode = fsPartyCode || party?.code;
+    const targetSlug = islandSlugRef.current;
+    const myIslandLabel = getIslandLabel(targetSlug);
+    lastSentInviteAtRef.current = Date.now();
+
+    const finishInviterDirectMove = () => {
+      setPendingPartyInvite(null);
+      setActivePanel((prev) => (prev === 'party' ? null : prev));
+      if (mpModeRef.current === 'firestore') {
+        fsTriggerSyncRef.current?.(true);
+      } else if (mpModeRef.current === 'http') {
+        httpSyncTriggerRef.current?.();
+      }
+      const msg = `Ajakan dikirim! Kamu dan anggota kelompok langsung menuju ${myIslandLabel}!`;
+      setPartyNotice({ type: 'success', text: msg });
+      showToast(msg);
+    };
+
     if (fsPartyCode && hasFirebaseMpAuth(auth.currentUser)) {
       const fromName = user.avatarConfig?.characterName || user.displayName || 'Teman';
-      const ok = await sendMpPartyChallenge(fsPartyCode, questTitle, fromName, islandSlug);
-      const msg = ok
-        ? 'Ajakan tantangan dikirim ke semua anggota kelompok!'
-        : 'Gagal mengirim ajakan ke anggota kelompok.';
-      setPartyNotice({ type: ok ? 'success' : 'error', text: msg });
-      showToast(msg);
+      const ok = await sendMpPartyChallenge(fsPartyCode, questTitle, fromName, targetSlug);
+      if (ok) {
+        finishInviterDirectMove();
+      } else {
+        const msg = 'Gagal mengirim ajakan ke anggota kelompok.';
+        setPartyNotice({ type: 'error', text: msg });
+        showToast(msg);
+      }
       return;
     }
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -2369,12 +2474,10 @@ export function GamePlayView({
         JSON.stringify({
           type: 'party:invite_quest',
           questTitle,
-          islandSlug,
+          islandSlug: targetSlug,
         }),
       );
-      const msg = 'Ajakan tantangan dikirim ke semua anggota kelompok!';
-      setPartyNotice({ type: 'success', text: msg });
-      showToast(msg);
+      finishInviterDirectMove();
       return;
     }
     if (activeCode) {
@@ -2383,15 +2486,13 @@ export function GamePlayView({
           '/api/multiplayer/party/invite',
           {
             method: 'POST',
-            body: JSON.stringify({ code: activeCode, questTitle, islandSlug }),
+            body: JSON.stringify({ code: activeCode, questTitle, islandSlug: targetSlug }),
           },
         );
         if (res.party?.inviteSeq) {
           httpPartyInviteSeqRef.current = res.party.inviteSeq;
         }
-        const msg = 'Ajakan tantangan dikirim ke semua anggota kelompok!';
-        setPartyNotice({ type: 'success', text: msg });
-        showToast(msg);
+        finishInviterDirectMove();
       } catch (err: unknown) {
         const errMsg = err instanceof Error ? err.message : 'Gagal mengirim ajakan ke kelompok.';
         setPartyNotice({ type: 'error', text: errMsg });
@@ -3298,6 +3399,42 @@ export function GamePlayView({
                     {activeOtherIslands[0].count}/{maxPlayers} →
                   </span>
                 </button>
+              )}
+            </div>
+          )}
+
+          {pendingPartyInvite && (
+            <div className="mt-1.5 rounded-lg border border-blue-400/50 bg-blue-600/25 p-2 text-[10px] text-white space-y-1.5">
+              <div className="flex items-start justify-between gap-1.5">
+                <div className="font-bold leading-snug">
+                  {pendingPartyInvite.fromName} mengajak ke {pendingPartyInvite.islandLabel}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingPartyInvite(null)}
+                  className="text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                  aria-label="Tutup ajakan"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+              {pendingPartyInvite.islandSlug !== islandSlug ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = pendingPartyInvite.islandSlug;
+                    setPendingPartyInvite(null);
+                    setActivePanel(null);
+                    switchIsland(target);
+                  }}
+                  className="w-full rounded-md bg-emerald-500 px-2 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-emerald-400 cursor-pointer"
+                >
+                  Ikut ke {pendingPartyInvite.islandLabel} →
+                </button>
+              ) : (
+                <div className="text-[9px] font-semibold text-emerald-200">
+                  Kamu sudah di pulau yang sama ({pendingPartyInvite.islandLabel}).
+                </div>
               )}
             </div>
           )}
@@ -4320,26 +4457,96 @@ export function GamePlayView({
                   </button>
                 </div>
 
+                {pendingPartyInvite && pendingPartyInvite.islandSlug !== islandSlug && (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-blue-900">
+                      {pendingPartyInvite.fromName} mengajak bermain di{' '}
+                      <span className="font-bold">{pendingPartyInvite.islandLabel}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = pendingPartyInvite.islandSlug;
+                        setPendingPartyInvite(null);
+                        setActivePanel(null);
+                        switchIsland(target);
+                      }}
+                      className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
+                    >
+                      Ikut ke {pendingPartyInvite.islandLabel} →
+                    </button>
+                  </div>
+                )}
+
                 <div className="space-y-1.5">
-                  <div className="text-xs font-bold text-slate-700">
-                    Anggota ({party.memberIds.length}/4):
+                  <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                    <span>Anggota ({party.memberIds.length}/4):</span>
+                    {party.islandSlug && party.islandSlug !== islandSlug && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActivePanel(null);
+                          switchIsland(party.islandSlug);
+                        }}
+                        className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                      >
+                        Gabung ke {getIslandLabel(party.islandSlug)} →
+                      </button>
+                    )}
                   </div>
                   {party.memberIds.map((id) => {
-                    const member =
-                      remotePlayers.find((p) => p.userId === id) ||
-                      party.members?.find((m) => m.userId === id);
+                    const remoteMatch = remotePlayers.find((p) => p.userId === id);
+                    const memberMeta = party.members?.find((m) => m.userId === id);
                     const isMe = id === effectiveMyUserId;
                     const displayName = isMe
                       ? `${user.avatarConfig?.characterName || user.displayName} (Kamu)`
-                      : member?.characterName || `Siswa #${id}`;
-                    const lvl = isMe ? user.level : member?.level || 1;
+                      : remoteMatch?.characterName || memberMeta?.characterName || `Siswa #${id}`;
+                    const lvl = isMe ? user.level : remoteMatch?.level || memberMeta?.level || 1;
+                    const memberIsland = isMe
+                      ? islandSlug
+                      : remoteMatch?.islandSlug || memberMeta?.islandSlug || party.islandSlug;
+                    const sameIsland = memberIsland === islandSlug;
                     return (
                       <div
                         key={id}
-                        className="flex items-center justify-between rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-800 border border-emerald-100"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-800 border border-emerald-100"
                       >
-                        <span>{displayName}</span>
-                        <span className="text-slate-500">Lv.{lvl}</span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`h-2 w-2 rounded-full shrink-0 ${
+                              isMe || remoteMatch || memberMeta?.isOnline
+                                ? 'bg-emerald-500'
+                                : 'bg-slate-300'
+                            }`}
+                          />
+                          <span className="truncate">{displayName}</span>
+                          {memberIsland && (
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                sameIsland
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {getIslandLabel(memberIsland)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {!isMe && memberIsland && !sameIsland && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActivePanel(null);
+                                switchIsland(memberIsland);
+                              }}
+                              className="rounded-md bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-blue-700 cursor-pointer"
+                            >
+                              Ikut ke Pulau
+                            </button>
+                          )}
+                          <span className="text-slate-500">Lv.{lvl}</span>
+                        </div>
                       </div>
                     );
                   })}
@@ -4354,7 +4561,7 @@ export function GamePlayView({
                   }}
                   className="w-full rounded-xl bg-blue-700 py-2.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
                 >
-                  Ajak Kelompok Kerjakan Misi di Pulau Ini
+                  Ajak Kelompok Langsung ke Pulau Ini ({getIslandLabel(islandSlug)})
                 </button>
               </div>
             ) : (
