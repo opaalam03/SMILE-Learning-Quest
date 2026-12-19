@@ -260,6 +260,8 @@ export function GamePlayView({
   maxPlayersRef.current = maxPlayers;
   const [remotePlayers, setRemotePlayers] = useState<RoomPlayer[]>([]);
   const [islandCounts, setIslandCounts] = useState<Record<string, number>>({});
+  const [mpPresenceError, setMpPresenceError] = useState<string | null>(null);
+  const seenPeerIdsRef = useRef<Set<number>>(new Set());
   const [recentJoinBanner, setRecentJoinBanner] = useState<{
     name: string;
     count: number;
@@ -1267,13 +1269,17 @@ export function GamePlayView({
           if (ev.code === 4001) {
             authFailureCount += 1;
             if (authFailureCount >= 2) {
+              if (hasFirebaseMpAuth(auth.currentUser)) {
+                stopHttpFallback();
+                setMpMode('firestore');
+              }
               return;
             }
-            reconnectTimer = setTimeout(() => void connect(true), 2000);
+            reconnectTimer = setTimeout(() => void connect(true), 1200);
             return;
           }
           failedAttempts += 1;
-          if (!everConnected && failedAttempts >= 2) {
+          if (!everConnected && (failedAttempts >= 2 || hasFirebaseMpAuth(auth.currentUser))) {
             // Fall back seamlessly to Firestore MP (or HTTP bridge) when WebSocket upgrade is blocked
             startHttpFallback();
             return;
@@ -1405,27 +1411,35 @@ export function GamePlayView({
 
     fsTriggerSyncRef.current = (force = false) => pushPresence(force);
 
+    seenPeerIdsRef.current = new Set();
+
     unsubPresence = subscribeIslandPresence(
       islandSlug,
       (snapshot) => {
         if (disposed) return;
         setWsConnected(true);
+        setMpPresenceError(null);
         setRoomId(`${islandSlug}-1`);
-        setRemotePlayers((prev) => {
-          const prevIds = new Set(prev.map((item) => item.userId));
-          const joined = snapshot.players.find(
-            (p) => p.userId !== mySlotId && !prevIds.has(p.userId),
-          );
-          if (joined && prev.length > 0) {
-            setRecentJoinBanner({ name: joined.characterName, count: snapshot.players.length });
-            if (recentJoinTimerRef.current) clearTimeout(recentJoinTimerRef.current);
-            recentJoinTimerRef.current = setTimeout(() => setRecentJoinBanner(null), 5500);
-            showToast(
-              `${joined.characterName} bergabung di level ini! (${snapshot.players.length}/${FIRESTORE_MP_MAX_PLAYERS})`,
-            );
+        const nextPeerIds = new Set<number>();
+        let newlyAppeared: RoomPlayer | null = null;
+        for (const p of snapshot.players) {
+          if (p.userId !== mySlotId) {
+            nextPeerIds.add(p.userId);
+            if (!seenPeerIdsRef.current.has(p.userId) && !newlyAppeared) {
+              newlyAppeared = p;
+            }
           }
-          return snapshot.players;
-        });
+        }
+        seenPeerIdsRef.current = nextPeerIds;
+        if (newlyAppeared) {
+          setRecentJoinBanner({ name: newlyAppeared.characterName, count: snapshot.players.length });
+          if (recentJoinTimerRef.current) clearTimeout(recentJoinTimerRef.current);
+          recentJoinTimerRef.current = setTimeout(() => setRecentJoinBanner(null), 5500);
+          showToast(
+            `${newlyAppeared.characterName} bersama di level ini! (${snapshot.players.length}/${FIRESTORE_MP_MAX_PLAYERS})`,
+          );
+        }
+        setRemotePlayers(snapshot.players);
 
         for (const em of snapshot.latestEmotes) {
           const prevAt = seenFsEmoteAtRef.current.get(em.userId) ?? 0;
@@ -1446,8 +1460,16 @@ export function GamePlayView({
           }
         }
       },
-      () => {
-        if (!disposed) setWsConnected(false);
+      (err) => {
+        if (!disposed) {
+          setWsConnected(false);
+          const msg = err instanceof Error ? err.message : '';
+          setMpPresenceError(
+            msg.toLowerCase().includes('permission')
+              ? 'Izin sinkronisasi room belum aktif.'
+              : 'Menyambungkan ulang room multiplayer...',
+          );
+        }
       },
     );
 
@@ -3339,6 +3361,23 @@ export function GamePlayView({
               <ChevronUp className="h-3.5 w-3.5 text-slate-400 shrink-0" />
             )}
           </button>
+
+          <div className="mt-1 flex items-center justify-between gap-1 text-[9px] font-bold">
+            <span className={wsConnected ? 'text-emerald-300' : 'text-amber-300'}>
+              {wsConnected
+                ? `Multiplayer Aktif (${mpMode === 'firestore' ? 'Live' : mpMode === 'ws' ? 'Realtime' : 'Sync'})`
+                : mpPresenceError || 'Menghubungkan Multiplayer...'}
+            </span>
+            {party && (
+              <button
+                type="button"
+                onClick={() => setActivePanel('party')}
+                className="rounded bg-blue-600/60 px-1.5 py-0.5 text-[9px] font-extrabold text-cyan-100 hover:bg-blue-500 cursor-pointer"
+              >
+                {party.code} · {party.memberIds.length}/4
+              </button>
+            )}
+          </div>
 
           {recentJoinBanner && (
             <div className="mt-1 rounded-lg bg-emerald-500/20 border border-emerald-400/35 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200 truncate">

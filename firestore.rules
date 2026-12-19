@@ -400,8 +400,7 @@ service cloud.firestore {
     match /mp_presence/{playerId} {
       allow get: if isMpAuthenticated() && isValidId(playerId);
       allow list: if isMpAuthenticated() &&
-        resource.data.slotId is int &&
-        resource.data.islandSlug is string;
+        isAllowedIsland(resource.data.islandSlug);
       allow create, update: if isMpAuthenticated() &&
         isValidId(playerId) &&
         isOwner(playerId) &&

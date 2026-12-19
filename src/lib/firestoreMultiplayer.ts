@@ -315,7 +315,13 @@ export async function fetchMpIslandCounts(): Promise<Record<string, number>> {
   if (!hasFirebaseMpAuth(fbUser)) return counts;
 
   try {
-    const snap = await getDocs(query(collection(db, 'mp_presence'), limit(80)));
+    const snap = await getDocs(
+      query(
+        collection(db, 'mp_presence'),
+        where('islandSlug', 'in', Array.from(ALLOWED_ISLANDS)),
+        limit(80),
+      ),
+    );
     const now = Date.now();
     const myUid = auth.currentUser?.uid;
     for (const d of snap.docs) {

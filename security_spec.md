@@ -14,7 +14,7 @@
   - Admin may `create`/`update`/`delete`.
 - `/admins/{adminUid}`: Admin allowlist documents. Only existing Admins may read/write; `isOwner(adminUid)` may read own doc.
 - `/mp_presence/{playerId}`: Real-time 3D multiplayer presence & avatar state per signed-in player (`google.com` verified or `anonymous` classroom session, NO PII/email/phone).
-  - Signed-in MP users (`isMpAuthenticated()`) may `read` (`get`, `list` with `slotId`/`islandSlug` bounds) active players in islands.
+  - Signed-in MP users (`isMpAuthenticated()`) may `read` (`get`, `list` constrained to `isAllowedIsland(resource.data.islandSlug)`) active players in islands.
   - Only the owner (`request.auth.uid == playerId`) may `create`/`update` their own presence with strict field allow-lists, bounded coordinates, allowed island slugs, and `updatedAt == request.time`.
   - Owner or Admin may `delete`.
 - `/mp_parties/{partyCode}`: Collaborative study groups (`TIM-XXX`, max 4 players).

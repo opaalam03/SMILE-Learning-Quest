@@ -335,7 +335,12 @@ export function BabylonWorldCanvas({
       `${myNameRef.current} · Lv.${myLevelRef.current}`,
       world.shadowGenerator,
     );
-    myRig.root.position = new Vector3(0, 0, 7.8);
+    const spawnSlot = Math.abs(myUserIdRef.current || 1) % 8;
+    const spawnAngle = (spawnSlot / 8) * Math.PI * 2;
+    const spawnRadius = myUserIdRef.current ? 1.65 : 0;
+    const spawnX = Math.round(Math.cos(spawnAngle) * spawnRadius * 100) / 100;
+    const spawnZ = Math.round((7.8 + Math.sin(spawnAngle) * spawnRadius) * 100) / 100;
+    myRig.root.position = new Vector3(spawnX, 0, spawnZ);
     myRig.root.rotation.y = Math.PI;
     myRigRef.current = myRig;
 
