@@ -1226,6 +1226,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         string[]
       >;
       const prevList = Array.isArray(currentMap[islandSlug]) ? currentMap[islandSlug] : [];
+      const isNewCompletion = !prevList.includes(stationKind);
       const nextList = Array.from(new Set([...prevList, stationKind])).filter((s) =>
         allowedStations.has(s),
       );
@@ -1242,7 +1243,32 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
           set: { value: nextMap, updatedAt: new Date() },
         });
 
-      res.json({ completedStationsByIsland: nextMap });
+      let healthyHeartBonusXp = 0;
+      let updatedUserPayload: ReturnType<typeof sanitizeUser> | undefined;
+      if (isNewCompletion) {
+        const [fresh] = await db.select().from(users).where(eq(users.id, authUser.id)).limit(1);
+        const curHearts = fresh?.hearts ?? 5;
+        const maxHearts = fresh?.maxHearts ?? 5;
+        if (fresh && curHearts >= maxHearts) {
+          healthyHeartBonusXp = 10;
+          const newXp = (fresh.xp ?? 0) + healthyHeartBonusXp;
+          const newLevel = computeLevel(newXp);
+          const [updated] = await db
+            .update(users)
+            .set({ xp: newXp, level: newLevel, lastActiveAt: new Date() })
+            .where(eq(users.id, authUser.id))
+            .returning();
+          if (updated) {
+            updatedUserPayload = sanitizeUser(updated);
+          }
+        }
+      }
+
+      res.json({
+        completedStationsByIsland: nextMap,
+        healthyHeartBonusXp,
+        ...(updatedUserPayload ? { user: updatedUserPayload } : {}),
+      });
     } catch (err) {
       console.error('Station progress save error:', err);
       res.status(500).json({ error: 'Gagal menyimpan progres stasiun.' });

@@ -87,8 +87,10 @@ export function HospitalModal({ user, onClose, onUpdated, onOpenQuiz }: Hospital
               })}
             </div>
             <p className="mt-2.5 text-xs text-rose-800 leading-relaxed">
-              Jatuh dari menara tinggi akan mengurangi 1 Hati. Kamu dapat memulihkan Hati di Rumah
-              Sakit ini, saat login kembali (+1 Hati), atau dengan menyelesaikan misi belajar!
+              Pertahankan <strong>Hati penuh ({maxHearts}/{maxHearts})</strong> untuk mendapat{' '}
+              <strong>bonus +10 XP Sehat</strong> setiap kali menyelesaikan pos tantangan baru!
+              Jatuh dari ketinggian mengurangi 1 Hati; jika habis, kamu otomatis diajak istirahat
+              ke Rumah Sakit ini untuk memulihkan diri.
             </p>
           </div>
 

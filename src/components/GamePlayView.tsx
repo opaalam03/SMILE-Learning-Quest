@@ -190,6 +190,41 @@ const REQUIRED_ISLAND_STATIONS: { kind: string; label: string }[] = [
   { kind: 'maze_finish', label: 'Taman Labirin' },
 ];
 
+const STATION_META_BY_KIND = new Map(REQUIRED_ISLAND_STATIONS.map((s) => [s.kind, s]));
+
+// Curated core challenges per level (5 at lower levels, scaling gently to 8 at peak Lv.10).
+// All other stations remain freely playable as bonus activities for extra XP & coins.
+const ISLAND_CORE_STATION_KINDS: Record<string, string[]> = {
+  'english-island': ['english_village', 'library', 'kite', 'habit'],
+  'smile-central': ['habit', 'math', 'hospital', 'fishing', 'trash_bin'],
+  'literacy-island': ['library', 'habit', 'english_village', 'maze_finish', 'kite'],
+  'numeracy-island': ['math', 'market', 'lighthouse', 'marble', 'trash_bin'],
+  'hots-island': ['library', 'math', 'uks', 'tall_building', 'boat_race'],
+  'life-skill-island': ['market', 'police', 'fire', 'pmr', 'trash_bin', 'fishing'],
+  'harmony-island': ['pramuka', 'hospital', 'habit', 'english_village', 'maze_finish', 'kite'],
+  'master-island': ['math', 'library', 'tall_building', 'lighthouse', 'boat_race', 'marble'],
+  'innovation-island': ['market', 'english_village', 'fire', 'pramuka', 'tall_building', 'maze_finish'],
+  'summit-island': ['habit', 'math', 'library', 'police', 'tall_building', 'lighthouse', 'boat_race'],
+  'bonus-sky-arena': ['boat_race', 'kite', 'marble', 'fishing', 'maze_finish', 'lighthouse', 'tall_building'],
+  'bonus-galaxy-festival': [
+    'habit',
+    'math',
+    'library',
+    'market',
+    'english_village',
+    'hospital',
+    'tall_building',
+    'maze_finish',
+  ],
+};
+
+function getCoreStationsForIsland(slug: string): { kind: string; label: string }[] {
+  const kinds = ISLAND_CORE_STATION_KINDS[slug] || ISLAND_CORE_STATION_KINDS['smile-central'];
+  return kinds
+    .map((k) => STATION_META_BY_KIND.get(k))
+    .filter((item): item is { kind: string; label: string } => Boolean(item));
+}
+
 export function GamePlayView({
   user,
   school,
@@ -771,6 +806,11 @@ export function GamePlayView({
 
   const markStationCompleted = useCallback(
     (stationKind: string, playChime = true) => {
+      const alreadyLocal =
+        completedStations.includes(stationKind) ||
+        (Array.isArray(serverStationsByIsland[islandSlug]) &&
+          serverStationsByIsland[islandSlug].includes(stationKind));
+
       setCompletedStations((prev) => {
         if (prev.includes(stationKind)) return prev;
         const next = [...prev, stationKind];
@@ -790,26 +830,51 @@ export function GamePlayView({
         if (cur.includes(stationKind)) return prev;
         return { ...prev, [islandSlug]: [...cur, stationKind] };
       });
+      const pushBonusToast = (msg: string) => {
+        setToast(msg);
+        setTimeout(() => {
+          setToast((cur) => (cur === msg ? null : cur));
+        }, 4200);
+      };
       if (user.id > 0) {
-        void apiFetch<{ completedStationsByIsland?: Record<string, string[]> }>(
-          '/api/me/stations',
-          {
-            method: 'POST',
-            body: JSON.stringify({ islandSlug, stationKind }),
-          },
-        )
+        void apiFetch<{
+          completedStationsByIsland?: Record<string, string[]>;
+          healthyHeartBonusXp?: number;
+          user?: UserProfile;
+        }>('/api/me/stations', {
+          method: 'POST',
+          body: JSON.stringify({ islandSlug, stationKind }),
+        })
           .then((res) => {
             if (res.completedStationsByIsland) {
               setServerStationsByIsland(res.completedStationsByIsland);
             }
+            if (res.user) {
+              onUserUpdated(res.user);
+            }
+            if (res.healthyHeartBonusXp && res.healthyHeartBonusXp > 0) {
+              pushBonusToast(
+                `Bonus Hati Penuh! +${res.healthyHeartBonusXp} XP Sehat karena menjaga kesehatan karakter.`,
+              );
+            }
           })
           .catch(() => {});
+      } else if (!alreadyLocal) {
+        const curUser = userRef.current;
+        const curHearts = curUser.hearts ?? 5;
+        const maxHearts = curUser.maxHearts ?? 5;
+        if (curHearts >= maxHearts) {
+          const nextXp = (curUser.xp ?? 0) + 10;
+          const nextLevel = Math.min(10, Math.floor(nextXp / 150) + 1);
+          onUserUpdated({ ...curUser, xp: nextXp, level: Math.max(curUser.level || 1, nextLevel) });
+          pushBonusToast('Bonus Hati Penuh! +10 XP Sehat karena menjaga kesehatan karakter.');
+        }
       }
       if (playChime) {
         playSuccessSound(soundEnabled);
       }
     },
-    [user.id, user.uid, islandSlug, soundEnabled],
+    [completedStations, islandSlug, onUserUpdated, serverStationsByIsland, soundEnabled, user.id, user.uid],
   );
 
   useEffect(() => {
@@ -1574,8 +1639,9 @@ export function GamePlayView({
         progress.some((p) => p.questId === q.id && p.status === 'completed'),
       ).length;
       const questsTotal = islandQuests.length;
-      const missingStations = REQUIRED_ISLAND_STATIONS.filter((st) => !stationSet.has(st.kind));
-      const stationsTotal = REQUIRED_ISLAND_STATIONS.length;
+      const coreStations = getCoreStationsForIsland(targetSlug);
+      const missingStations = coreStations.filter((st) => !stationSet.has(st.kind));
+      const stationsTotal = coreStations.length;
       const stationsDone = stationsTotal - missingStations.length;
       const allQuestsDone = questsTotal === 0 || questsDone >= questsTotal;
       const allStationsDone = stationsDone >= stationsTotal;
@@ -1772,8 +1838,9 @@ export function GamePlayView({
         onUserUpdated(res.user);
         if (res.respawned) {
           setRespawnSignal((n) => n + 1);
+          setShowHospitalModal(true);
           showToast(
-            'Nyawa habis karena terjatuh! Dipindahkan ke titik aman (1 Hati tersisa). Kunjungi Rumah Sakit!',
+            'Hati sempat habis karena terjatuh! Istirahat sebentar di Rumah Sakit untuk memulihkan diri.',
           );
         } else {
           showToast(
@@ -2310,8 +2377,8 @@ export function GamePlayView({
               onClick={() => setShowHospitalModal(true)}
               title={
                 isEnglishIsland
-                  ? 'Hearts (HP) — click for Medical Clinic info'
-                  : 'Status Nyawa (Hati) — klik untuk info Rumah Sakit'
+                  ? 'Hearts (HP) — Full hearts give +10 Healthy XP per new station! Click for Medical Clinic'
+                  : 'Hati (HP) — Hati penuh memberi bonus +10 XP Sehat tiap pos baru! Klik untuk Rumah Sakit'
               }
               className="flex items-center gap-0.5 cursor-pointer"
             >
@@ -4338,10 +4405,10 @@ export function GamePlayView({
               </span>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Selesaikan tantangan tiap level (<strong>Misi Utama + 19 Pos Tantangan</strong>) agar
-              level berikutnya terbuka secara <strong>normal</strong> (misal lulus Level 1 langsung
-              membuka Level 2), <strong>atau pilih jalur pintas Top-Up QRIS</strong> untuk langsung
-              membuka dan mengunjungi level mana saja sekarang!
+              Selesaikan tantangan inti tiap level (<strong>Misi Utama + 5–8 Pos Inti</strong>,
+              bertambah bertahap di level tinggi) agar level berikutnya terbuka secara{' '}
+              <strong>normal</strong>. Pos lainnya tetap bebas dimainkan sebagai{' '}
+              <strong>aktivitas bonus</strong>! Kamu juga bisa memilih jalur pintas Top-Up QRIS.
             </p>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {ARCHIPELAGO_TABS.map((tab) => {
@@ -4430,14 +4497,8 @@ export function GamePlayView({
                       )}
                       {isHere && st.missingStations.length > 0 && (
                         <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[10px] font-semibold text-amber-950">
-                          Sisa target di pulau ini:{' '}
-                          {st.missingStations
-                            .slice(0, 6)
-                            .map((m) => m.label)
-                            .join(', ')}
-                          {st.missingStations.length > 6
-                            ? ` (+${st.missingStations.length - 6} lainnya)`
-                            : ''}
+                          Target inti tersisa ({st.missingStations.length}):{' '}
+                          {st.missingStations.map((m) => m.label).join(', ')}
                         </div>
                       )}
                     </div>
