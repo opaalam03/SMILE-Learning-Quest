@@ -285,10 +285,10 @@ export function LandingPage({ onStartLogin }: LandingPageProps) {
               <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 text-sky-700">
                 <Users className="h-5 w-5" />
               </div>
-              <h3 className="text-base font-bold text-slate-900">Multiplayer &amp; Kolaborasi</h3>
+              <h3 className="text-base font-bold text-slate-900">Multiplayer Otomatis (20 Pemain)</h3>
               <p className="text-xs leading-relaxed text-slate-600">
-                Kelompok belajar real-time hingga 20 pemain per room, penyimpanan progres ke
-                database, serta pengelolaan top up koin oleh Administrator.
+                Bermain real-time otomatis hingga 20 pemain per level tanpa perlu membuat atau
+                memasukkan kode tim, baik dengan akun Google maupun tanpa akun Google.
               </p>
             </div>
           </div>

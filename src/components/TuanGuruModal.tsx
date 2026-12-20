@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { shuffleOptionsRandom } from '../lib/shuffle';
-import type { PartyState, UserProfile } from '../types/game';
+import type { UserProfile } from '../types/game';
 import type { CarriedTrashItem } from './TrashCleanupModal';
 
 interface TuanGuruModalProps {
@@ -24,8 +24,6 @@ interface TuanGuruModalProps {
   foundMode: boolean;
   hasBadge: boolean;
   carriedTrash: CarriedTrashItem[];
-  party: PartyState | null;
-  onInviteParty?: () => void;
   onClose: () => void;
   onMissionSuccess: (user: UserProfile, badgeUnlocked: boolean) => void;
 }
@@ -113,8 +111,6 @@ export function TuanGuruModal({
   foundMode,
   hasBadge,
   carriedTrash,
-  party,
-  onInviteParty,
   onClose,
   onMissionSuccess,
 }: TuanGuruModalProps) {
@@ -460,28 +456,13 @@ export function TuanGuruModal({
                 >
                   <Users className="h-5 w-5 text-blue-600 shrink-0" />
                   <div>
-                    <div className="text-xs font-extrabold">Misi Tugas Kelompok</div>
+                    <div className="text-xs font-extrabold">Misi Kolaborasi</div>
                     <div className="text-[11px] text-slate-600">
-                      {party
-                        ? `Kelompok ${party.code} (${party.memberIds.length} anggota)`
-                        : 'Diskusi & strategi kerja sama tim'}
+                      Diskusi &amp; strategi kerja sama pemain
                     </div>
                   </div>
                 </button>
               </div>
-
-              {missionType === 'group' && party && onInviteParty && (
-                <div className="flex items-center justify-between rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-900">
-                  <span>Kelompok {party.code} aktif — ajak temanmu ke taman Tuan Guru!</span>
-                  <button
-                    type="button"
-                    onClick={onInviteParty}
-                    className="rounded-lg bg-blue-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-blue-800 cursor-pointer"
-                  >
-                    Kirim Ajakan
-                  </button>
-                </div>
-              )}
 
               <div className="space-y-3">
                 <div>

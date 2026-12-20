@@ -25,7 +25,8 @@ import {
 } from './firebase';
 
 export const FIRESTORE_MP_MAX_PLAYERS = 20;
-const STALE_PRESENCE_MS = 60000;
+// 3 minutes so Chrome-throttled background tabs (which tick ~1x/min) stay visible online
+const STALE_PRESENCE_MS = 180000;
 let serverClockOffsetMs: number | null = null;
 
 function isPresenceFresh(updatedRaw: unknown, nowMs: number, hasPendingWrites = false): boolean {
@@ -36,7 +37,7 @@ function isPresenceFresh(updatedRaw: unknown, nowMs: number, hasPendingWrites = 
   return estimatedServerNow - updatedRaw.toMillis() <= STALE_PRESENCE_MS;
 }
 
-const ALLOWED_ISLANDS = new Set<string>([
+const ALLOWED_ISLAND_LIST = [
   'smile-central',
   'english-island',
   'literacy-island',
@@ -49,7 +50,15 @@ const ALLOWED_ISLANDS = new Set<string>([
   'summit-island',
   'bonus-sky-arena',
   'bonus-galaxy-festival',
-]);
+] as const;
+
+const ALLOWED_ISLANDS = new Set<string>(ALLOWED_ISLAND_LIST);
+
+// Split into <=6-island chunks so Firestore rules static analyzer proves every `in` query satisfies `isAllowedIsland(resource.data.islandSlug)`
+const ISLAND_QUERY_CHUNKS: string[][] = [
+  ALLOWED_ISLAND_LIST.slice(0, 6),
+  ALLOWED_ISLAND_LIST.slice(6),
+];
 
 const ALLOWED_GENDERS = new Set(['male', 'female']);
 const ALLOWED_HAIRS = new Set(['short', 'spiky', 'bob', 'ponytail', 'long', 'bald']);
@@ -213,13 +222,87 @@ export async function deleteMpPresence(uid: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'mp_presence', uid));
   } catch {
-    // Best-effort cleanup on unmount/logout; stale filter cleans up after 28s
+    // Best-effort cleanup on unmount/logout; stale filter cleans up after timeout
   }
 }
 
 export interface LivePresenceSnapshot {
   players: RoomPlayer[];
   latestEmotes: Array<{ userId: number; emoteId: string; atMs: number }>;
+}
+
+export interface IslandDirectoryPlayer {
+  userId: number;
+  characterName: string;
+  level: number;
+  xp: number;
+  islandSlug: string;
+  partyCode: string | null;
+}
+
+export interface IslandDirectorySnapshot {
+  counts: Record<string, number>;
+  playersByIsland: Record<string, IslandDirectoryPlayer[]>;
+  totalOnline: number;
+  error?: string;
+}
+
+function buildDirectoryFromDocs(
+  docs: Array<{
+    id: string;
+    data: () => Record<string, unknown>;
+    metadata: { hasPendingWrites: boolean };
+  }>,
+  now: number,
+  myUid: string | undefined,
+): IslandDirectorySnapshot {
+  const counts: Record<string, number> = {};
+  const playersByIsland: Record<string, IslandDirectoryPlayer[]> = {};
+  for (const slug of ALLOWED_ISLAND_LIST) {
+    counts[slug] = 0;
+    playersByIsland[slug] = [];
+  }
+
+  for (const d of docs) {
+    const raw = d.data();
+    const updatedRaw = raw.updatedAt;
+    if (myUid && d.id === myUid && updatedRaw instanceof Timestamp && !d.metadata.hasPendingWrites) {
+      serverClockOffsetMs = now - updatedRaw.toMillis();
+    }
+  }
+
+  let totalOnline = 0;
+  const seenUids = new Set<string>();
+  for (const d of docs) {
+    if (seenUids.has(d.id)) continue;
+    seenUids.add(d.id);
+    const raw = d.data();
+    const updatedRaw = raw.updatedAt;
+    const isMine = Boolean(myUid && d.id === myUid);
+    if (!isMine && !isPresenceFresh(updatedRaw, now, d.metadata.hasPendingWrites)) {
+      continue;
+    }
+    const slug = sanitizeMpIslandSlug(String(raw.islandSlug || 'smile-central'));
+    const slotId = Number(raw.slotId);
+    const safeUserId = Number.isFinite(slotId) && slotId > 0 ? slotId : computeStableSlotId(d.id);
+    const partyCodeRaw =
+      typeof raw.partyCode === 'string' && raw.partyCode.trim() ? raw.partyCode.trim() : null;
+    playersByIsland[slug].push({
+      userId: safeUserId,
+      characterName: String(raw.characterName || 'Petualang'),
+      level: Number(raw.level || 1),
+      xp: Number(raw.xp || 0),
+      islandSlug: slug,
+      partyCode: partyCodeRaw,
+    });
+    counts[slug] = (counts[slug] || 0) + 1;
+    totalOnline += 1;
+  }
+
+  for (const slug of ALLOWED_ISLAND_LIST) {
+    playersByIsland[slug].sort((a, b) => b.xp - a.xp || b.level - a.level || a.userId - b.userId);
+  }
+  return { counts, playersByIsland, totalOnline };
 }
 
 export function subscribeIslandPresence(
@@ -265,14 +348,16 @@ export function subscribeIslandPresence(
         ) {
           continue;
         }
-        const userId = Number(raw.slotId);
-        if (!Number.isFinite(userId) || userId <= 0) continue;
+        const slotNum = Number(raw.slotId);
+        const userId =
+          Number.isFinite(slotNum) && slotNum > 0 ? slotNum : computeStableSlotId(docSnap.id);
 
         const pSlug = sanitizeMpIslandSlug(String(raw.islandSlug || safeSlug));
         const animRaw = raw.animState;
         const animState: RoomPlayer['animState'] =
           animRaw === 'walk' || animRaw === 'run' || animRaw === 'jump' ? animRaw : 'idle';
-        const partyCodeStr = typeof raw.partyCode === 'string' && raw.partyCode ? raw.partyCode : null;
+        const partyCodeStr =
+          typeof raw.partyCode === 'string' && raw.partyCode ? raw.partyCode : null;
 
         players.push({
           userId,
@@ -307,25 +392,67 @@ export function subscribeIslandPresence(
   );
 }
 
-export interface IslandDirectoryPlayer {
-  userId: number;
-  characterName: string;
-  level: number;
-  xp: number;
-  islandSlug: string;
-  partyCode: string | null;
-}
+/**
+ * Live directory subscription across all 12 islands using two <=6-item `in` listeners.
+ * Eliminates polling and avoids any >10-item `in` rule evaluation limits.
+ */
+export function subscribeAllIslandsDirectory(
+  onUpdate: (snapshot: IslandDirectorySnapshot) => void,
+  onError?: (err: unknown) => void,
+): () => void {
+  const chunkDocs = new Map<
+    number,
+    Array<{
+      id: string;
+      data: () => Record<string, unknown>;
+      metadata: { hasPendingWrites: boolean };
+    }>
+  >();
 
-export interface IslandDirectorySnapshot {
-  counts: Record<string, number>;
-  playersByIsland: Record<string, IslandDirectoryPlayer[]>;
-  totalOnline: number;
+  const emitMerged = () => {
+    const allDocs: Array<{
+      id: string;
+      data: () => Record<string, unknown>;
+      metadata: { hasPendingWrites: boolean };
+    }> = [];
+    for (const list of chunkDocs.values()) {
+      allDocs.push(...list);
+    }
+    onUpdate(buildDirectoryFromDocs(allDocs, Date.now(), auth.currentUser?.uid));
+  };
+
+  const unsubs = ISLAND_QUERY_CHUNKS.map((chunk, idx) => {
+    const q = query(
+      collection(db, 'mp_presence'),
+      where('islandSlug', 'in', chunk),
+      limit(60),
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        chunkDocs.set(idx, snap.docs);
+        emitMerged();
+      },
+      (error) => {
+        captureFirestoreContext(error, OperationType.LIST, `mp_presence(chunk-${idx})`);
+        onError?.(error);
+      },
+    );
+  });
+
+  // Periodic local re-evaluation so expired docs drop off without extra Firestore reads
+  const pruneTimer = setInterval(emitMerged, 30000);
+
+  return () => {
+    clearInterval(pruneTimer);
+    for (const unsub of unsubs) unsub();
+  };
 }
 
 export async function fetchMpIslandDirectory(): Promise<IslandDirectorySnapshot> {
   const counts: Record<string, number> = {};
   const playersByIsland: Record<string, IslandDirectoryPlayer[]> = {};
-  for (const slug of ALLOWED_ISLANDS) {
+  for (const slug of ALLOWED_ISLAND_LIST) {
     counts[slug] = 0;
     playersByIsland[slug] = [];
   }
@@ -344,61 +471,33 @@ export async function fetchMpIslandDirectory(): Promise<IslandDirectorySnapshot>
   }
 
   try {
-    const snap = await getDocs(
-      query(
-        collection(db, 'mp_presence'),
-        where('islandSlug', 'in', Array.from(ALLOWED_ISLANDS)),
-        limit(80),
+    const snaps = await Promise.all(
+      ISLAND_QUERY_CHUNKS.map((chunk) =>
+        getDocs(
+          query(collection(db, 'mp_presence'), where('islandSlug', 'in', chunk), limit(60)),
+        ),
       ),
     );
-    const now = Date.now();
-    const myUid = auth.currentUser?.uid;
-    for (const d of snap.docs) {
-      const raw = d.data();
-      const updatedRaw = raw.updatedAt;
-      if (myUid && d.id === myUid && updatedRaw instanceof Timestamp && !d.metadata.hasPendingWrites) {
-        serverClockOffsetMs = now - updatedRaw.toMillis();
-      }
-    }
-    let totalOnline = 0;
-    const seenByIsland = new Map<string, Set<number>>();
-    for (const d of snap.docs) {
-      const raw = d.data();
-      const updatedRaw = raw.updatedAt;
-      const isMine = Boolean(myUid && d.id === myUid);
-      if (!isMine && !isPresenceFresh(updatedRaw, now, d.metadata.hasPendingWrites)) {
-        continue;
-      }
-      const slug = sanitizeMpIslandSlug(String(raw.islandSlug || 'smile-central'));
-      const slotId = Number(raw.slotId);
-      const safeUserId = Number.isFinite(slotId) && slotId > 0 ? slotId : computeStableSlotId(d.id);
-      let seen = seenByIsland.get(slug);
-      if (!seen) {
-        seen = new Set<number>();
-        seenByIsland.set(slug, seen);
-      }
-      if (seen.has(safeUserId)) continue;
-      seen.add(safeUserId);
-
-      const partyCodeRaw = typeof raw.partyCode === 'string' && raw.partyCode.trim() ? raw.partyCode.trim() : null;
-      playersByIsland[slug].push({
-        userId: safeUserId,
-        characterName: String(raw.characterName || 'Petualang'),
-        level: Number(raw.level || 1),
-        xp: Number(raw.xp || 0),
-        islandSlug: slug,
-        partyCode: partyCodeRaw,
-      });
-      counts[slug] = (counts[slug] || 0) + 1;
-      totalOnline += 1;
-    }
-    for (const slug of ALLOWED_ISLANDS) {
-      playersByIsland[slug].sort((a, b) => b.xp - a.xp || b.level - a.level || a.userId - b.userId);
-    }
-    return { counts, playersByIsland, totalOnline };
+    const allDocs = snaps.flatMap((s) => s.docs);
+    return buildDirectoryFromDocs(allDocs, Date.now(), auth.currentUser?.uid);
   } catch (error) {
     captureFirestoreContext(error, OperationType.LIST, 'mp_presence');
-    return { counts, playersByIsland, totalOnline: 0 };
+    // Fallback to per-island equality queries if batched `in` query is rejected
+    try {
+      const snaps = await Promise.all(
+        ALLOWED_ISLAND_LIST.map((slug) =>
+          getDocs(
+            query(collection(db, 'mp_presence'), where('islandSlug', '==', slug), limit(25)),
+          ),
+        ),
+      );
+      const allDocs = snaps.flatMap((s) => s.docs);
+      return buildDirectoryFromDocs(allDocs, Date.now(), auth.currentUser?.uid);
+    } catch (fallbackErr) {
+      captureFirestoreContext(fallbackErr, OperationType.LIST, 'mp_presence(fallback)');
+      const msg = fallbackErr instanceof Error ? fallbackErr.message : 'Gagal membaca daftar pemain online.';
+      return { counts, playersByIsland, totalOnline: 0, error: msg };
+    }
   }
 }
 

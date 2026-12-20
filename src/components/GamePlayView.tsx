@@ -49,7 +49,7 @@ import type {
   IslandRadarSnapshot,
   VehicleType,
 } from '../babylon/islandScenes';
-import { apiFetch, getActiveToken, isApiUnavailableError, setAuthToken } from '../lib/api';
+import { apiFetch, getActiveToken, setAuthToken } from '../lib/api';
 import {
   auth,
   db,
@@ -57,22 +57,17 @@ import {
   FIREBASE_PROJECT_ID,
   googleAuthProvider,
   hasFirebaseMpAuth,
-  isAnonymousProviderDisabled,
 } from '../lib/firebase';
 import {
   computeStableSlotId,
-  createMpParty,
   deleteMpPresence,
   fetchMpIslandDirectory,
   FIRESTORE_MP_MAX_PLAYERS,
   type IslandDirectoryPlayer,
-  joinMpParty,
-  leaveMpParty,
   loadFirestorePlayerSave,
   saveFirestorePlayerSave,
-  sendMpPartyChallenge,
+  subscribeAllIslandsDirectory,
   subscribeIslandPresence,
-  subscribeMpParty,
   writeMpPresence,
 } from '../lib/firestoreMultiplayer';
 import {
@@ -86,7 +81,6 @@ import type {
   HabitCompletionInfo,
   IslandInfo,
   LeaderboardEntry,
-  PartyState,
   QuestInfo,
   QuestProgressInfo,
   RewardItem,
@@ -241,9 +235,6 @@ export function GamePlayView({
   const [mpMode, setMpMode] = useState<'none' | 'ws' | 'http' | 'firestore'>('none');
   const mpModeRef = useRef<'none' | 'ws' | 'http' | 'firestore'>('none');
   mpModeRef.current = mpMode;
-  const [fsPartyCode, setFsPartyCode] = useState<string | null>(null);
-  const fsPartyCodeRef = useRef<string | null>(null);
-  fsPartyCodeRef.current = fsPartyCode;
   const fsEmoteRef = useRef<{ id: string; atMs: number }>({ id: '', atMs: 0 });
   const fsTriggerSyncRef = useRef<((force?: boolean) => void) | null>(null);
   const seenFsEmoteAtRef = useRef<Map<number, number>>(new Map());
@@ -279,28 +270,10 @@ export function GamePlayView({
   const islandSlugRef = useRef(islandSlug);
   islandSlugRef.current = islandSlug;
   const prevIslandRef = useRef(islandSlug);
-  const [party, setParty] = useState<PartyState | null>(null);
-  const [partyInput, setPartyInput] = useState('');
-  const [partyBusy, setPartyBusy] = useState(false);
-  const [partyNotice, setPartyNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
-    null,
-  );
-  const [partyNeedsGoogle, setPartyNeedsGoogle] = useState(false);
-  const [httpPartyCode, setHttpPartyCode] = useState<string | null>(null);
-  const httpPartyInviteSeqRef = useRef<number>(0);
+  const [mpAuthBusy, setMpAuthBusy] = useState(false);
   const [fbAuthUid, setFbAuthUid] = useState<string | null>(() => auth.currentUser?.uid || null);
-  const [pendingPartyInvite, setPendingPartyInvite] = useState<{
-    fromName: string;
-    questTitle: string;
-    islandSlug: string;
-    islandLabel: string;
-  } | null>(null);
   const [latestEmote, setLatestEmote] = useState<{ userId: number; text: string; seq: number } | null>(null);
   const emoteSeqRef = useRef(0);
-  const lastSentInviteAtRef = useRef<number>(0);
-  const handleIncomingPartyInviteRef = useRef<
-    (fromName: string, questTitle: string, targetSlug: string) => void
-  >(() => {});
 
   const getIslandLabel = useCallback((slug?: string | null): string => {
     if (!slug) return 'Lv.1 Central';
@@ -920,13 +893,16 @@ export function GamePlayView({
     }
   }, [user.xp, user.level]);
 
-  // Refresh live capacity counts & per-level player lists on mount, periodically, and when Island/Party panels open
+  // Refresh live capacity counts & per-level player lists (on-demand & fallback when not in live Firestore mode)
   const refreshRoomCounts = useCallback(() => {
-    if (mpModeRef.current === 'firestore' || (hasFirebaseMpAuth(auth.currentUser) && mpModeRef.current !== 'ws')) {
+    if (mpModeRef.current === 'firestore' || hasFirebaseMpAuth(auth.currentUser)) {
       void fetchMpIslandDirectory().then((dir) => {
         setIslandCounts(dir.counts);
         setIslandPlayers(dir.playersByIsland);
         setMaxPlayers(FIRESTORE_MP_MAX_PLAYERS);
+        if (dir.error) {
+          setMpPresenceError('Izin daftar pemain belum aktif. Coba muat ulang.');
+        }
       });
       return;
     }
@@ -949,8 +925,10 @@ export function GamePlayView({
   }, []);
 
   useEffect(() => {
+    // In unified Firestore mode, `subscribeAllIslandsDirectory` updates live with zero polling spam.
+    if (mpMode === 'firestore') return;
     refreshRoomCounts();
-    const intervalMs = activePanel === 'islands' || activePanel === 'party' ? 3500 : 7000;
+    const intervalMs = activePanel === 'islands' || activePanel === 'party' ? 4000 : 10000;
     const timer = setInterval(refreshRoomCounts, intervalMs);
     return () => clearInterval(timer);
   }, [refreshRoomCounts, activePanel, fbAuthUid, mpMode]);
@@ -1069,16 +1047,53 @@ export function GamePlayView({
     };
 
     const connect = async (forceTokenRefresh = false) => {
+      // ALWAYS prefer unified Firestore Multiplayer (Google OR Anonymous) so AI Studio preview,
+      // Vercel production, Google accounts, and classroom accounts all join the EXACT SAME live room!
+      try {
+        await auth.authStateReady();
+      } catch {
+        // ignore
+      }
+      if (closedByUnmount) return;
+
+      if (hasFirebaseMpAuth(auth.currentUser)) {
+        stopHttpFallback();
+        if (wsRef.current) {
+          try {
+            wsRef.current.close();
+          } catch {
+            // ignore
+          }
+          wsRef.current = null;
+        }
+        setFbAuthUid(auth.currentUser?.uid || null);
+        setMpMode('firestore');
+        return;
+      }
+
+      const anon = await ensureAnonymousFirebaseSession();
+      if (closedByUnmount) return;
+      if (anon.user && hasFirebaseMpAuth(anon.user)) {
+        stopHttpFallback();
+        if (wsRef.current) {
+          try {
+            wsRef.current.close();
+          } catch {
+            // ignore
+          }
+          wsRef.current = null;
+        }
+        setFbAuthUid(anon.user.uid);
+        setMpMode('firestore');
+        return;
+      }
+
+      // Only fall back to isolated WS/HTTP if Firebase Anonymous Auth is disabled AND no Google session exists
       const token = await getActiveToken(forceTokenRefresh);
       if (closedByUnmount) return;
       if (!token) {
-        if (hasFirebaseMpAuth(auth.currentUser)) {
-          setMpMode('firestore');
-          return;
-        }
-        const anon = await ensureAnonymousFirebaseSession();
-        if (!closedByUnmount && anon.user) {
-          setMpMode('firestore');
+        if (anon.disabled) {
+          setMpPresenceError('Aktifkan Login Anonymous di Firebase agar semua pemain terhubung.');
         }
         return;
       }
@@ -1105,19 +1120,10 @@ export function GamePlayView({
           }
           if (healthJson.supportsWs === false && !closedByUnmount) {
             wsBlockedOnHost = true;
-            if (hasFirebaseMpAuth(auth.currentUser)) {
-              setMpMode('firestore');
-              return;
-            }
-            if (!healthJson.dbConfigured) {
-              const anon = await ensureAnonymousFirebaseSession();
-              if (!closedByUnmount && anon.user) {
-                setMpMode('firestore');
-                return;
-              }
-            }
             if (healthJson.dbConfigured) {
               startHttpFallback();
+            } else if (anon.disabled) {
+              setMpPresenceError('Aktifkan Login Anonymous di Firebase agar semua pemain terhubung.');
             }
             return;
           }
@@ -1162,9 +1168,6 @@ export function GamePlayView({
               }
             }
             setRemotePlayers((msg.players as RoomPlayer[]) || []);
-            if (!fsPartyCodeRef.current) {
-              setParty((msg.party as PartyState | null) ?? null);
-            }
             if (msg.islandCounts && typeof msg.islandCounts === 'object') {
               setIslandCounts(msg.islandCounts as Record<string, number>);
             }
@@ -1254,25 +1257,8 @@ export function GamePlayView({
                     : emoteId,
               seq: emoteSeqRef.current,
             });
-          } else if (msg.type === 'party:updated') {
-            setPartyBusy(false);
-            const nextParty = (msg.party as PartyState | null) ?? null;
-            setParty(nextParty);
-            if (nextParty) {
-              setPartyNotice({
-                type: 'success',
-                text: `Kelompok ${nextParty.code} aktif! Bagikan kode ini ke teman sekelas.`,
-              });
-            }
-          } else if (msg.type === 'party:challenge_ping') {
-            const fromName = String(msg.fromName || 'Teman');
-            const questTitle = String(msg.questTitle || 'Tantangan Pulau');
-            const targetIsland = String(msg.islandSlug || islandSlugRef.current);
-            handleIncomingPartyInviteRef.current(fromName, questTitle, targetIsland);
           } else if (msg.type === 'error') {
-            setPartyBusy(false);
             const errMsg = String(msg.message || 'Terjadi kendala koneksi room.');
-            setPartyNotice({ type: 'error', text: errMsg });
             showToast(errMsg);
           }
         } catch {
@@ -1315,13 +1301,18 @@ export function GamePlayView({
     const unsubFbAuth = onAuthStateChanged(auth, (fbU) => {
       if (closedByUnmount) return;
       setFbAuthUid(fbU?.uid || null);
-      if (
-        hasFirebaseMpAuth(fbU) &&
-        (mpModeRef.current === 'http' || (wsBlockedOnHost && mpModeRef.current === 'none'))
-      ) {
+      if (hasFirebaseMpAuth(fbU) && mpModeRef.current !== 'firestore') {
         stopHttpFallback();
+        if (wsRef.current) {
+          try {
+            wsRef.current.close();
+          } catch {
+            // ignore
+          }
+          wsRef.current = null;
+        }
         setMpMode('firestore');
-      } else if (hasFirebaseMpAuth(fbU) && mpModeRef.current === 'none' && !wsRef.current) {
+      } else if (!hasFirebaseMpAuth(fbU) && mpModeRef.current === 'none' && !wsRef.current && wsBlockedOnHost) {
         void connect(false);
       }
     });
@@ -1355,7 +1346,8 @@ export function GamePlayView({
     if (!hasFirebaseMpAuth(myFbUser) || !myFbUser) return;
 
     const activeUid = myFbUser.uid;
-    const mySlotId = computeStableSlotId(activeUid, userRef.current.id > 0 ? userRef.current.id : undefined);
+    // Immutable per-UID slot ID so the exact same player never splits IDs across Vercel & AI Studio
+    const mySlotId = computeStableSlotId(activeUid);
     setWsMyUserId(mySlotId);
     setRoomId(`${islandSlug}-1`);
     setMaxPlayers(FIRESTORE_MP_MAX_PLAYERS);
@@ -1367,7 +1359,6 @@ export function GamePlayView({
       ry: Number.NaN,
       animState: '',
       islandSlug: '',
-      partyCode: '',
       emoteAtMs: 0,
       xp: -1,
       level: -1,
@@ -1379,7 +1370,6 @@ export function GamePlayView({
       const curUser = userRef.current;
       const pose = lastLocalPoseRef.current;
       const curIsland = islandSlugRef.current;
-      const curParty = fsPartyCodeRef.current || '';
       const curEmote = fsEmoteRef.current;
       const nowMs = Date.now();
 
@@ -1390,13 +1380,12 @@ export function GamePlayView({
       const metaChanged =
         pose.animState !== lastSent.animState ||
         curIsland !== lastSent.islandSlug ||
-        curParty !== lastSent.partyCode ||
         curEmote.atMs !== lastSent.emoteAtMs ||
         curUser.xp !== lastSent.xp ||
         curUser.level !== lastSent.level;
-      const keepaliveDue = nowMs - lastSent.sentAtMs >= 14000;
+      const keepaliveDue = nowMs - lastSent.sentAtMs >= 20000;
 
-      if (!force && movedDist < 0.12 && !rotChanged && !metaChanged && !keepaliveDue) {
+      if (!force && movedDist < 0.15 && !rotChanged && !metaChanged && !keepaliveDue) {
         return;
       }
 
@@ -1406,7 +1395,6 @@ export function GamePlayView({
       lastSent.ry = pose.ry;
       lastSent.animState = pose.animState;
       lastSent.islandSlug = curIsland;
-      lastSent.partyCode = curParty;
       lastSent.emoteAtMs = curEmote.atMs;
       lastSent.xp = curUser.xp;
       lastSent.level = curUser.level;
@@ -1426,9 +1414,13 @@ export function GamePlayView({
         z: pose.z,
         ry: pose.ry,
         animState: pose.animState,
-        partyCode: curParty || null,
+        partyCode: null,
         lastEmote: curEmote.id,
         lastEmoteAtMs: curEmote.atMs,
+      }).then((ok) => {
+        if (!disposed && !ok) {
+          setMpPresenceError('Gagal mengirim status online ke server live.');
+        }
       });
     };
 
@@ -1497,22 +1489,66 @@ export function GamePlayView({
     );
 
     pushPresence(true);
-    refreshRoomCounts();
-    syncTimer = setInterval(() => pushPresence(false), 1000);
+    syncTimer = setInterval(() => pushPresence(false), 1200);
 
-    const handleBeforeUnload = () => {
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        pushPresence(true);
+      }
+    };
+    const handleUnload = () => {
       void deleteMpPresence(activeUid);
     };
-    window.addEventListener('beforeunload', handleBeforeUnload);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('beforeunload', handleUnload);
+    window.addEventListener('pagehide', handleUnload);
 
     return () => {
       disposed = true;
       fsTriggerSyncRef.current = null;
-      window.removeEventListener('beforeunload', handleBeforeUnload);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('beforeunload', handleUnload);
+      window.removeEventListener('pagehide', handleUnload);
       if (syncTimer) clearInterval(syncTimer);
       unsubPresence();
     };
-  }, [mpMode, islandSlug, fbAuthUid, showToast, refreshRoomCounts]);
+  }, [mpMode, islandSlug, fbAuthUid, showToast]);
+
+  // Real-time live directory across ALL 12 islands (no polling, updates instantaneously)
+  useEffect(() => {
+    if (mpMode !== 'firestore') return;
+    if (!hasFirebaseMpAuth(auth.currentUser)) return;
+    let disposed = false;
+
+    const unsubDir = subscribeAllIslandsDirectory(
+      (dir) => {
+        if (disposed) return;
+        setIslandCounts(dir.counts);
+        setIslandPlayers(dir.playersByIsland);
+        setMaxPlayers(FIRESTORE_MP_MAX_PLAYERS);
+      },
+      () => {
+        if (!disposed) {
+          // Fallback one-shot fetch (with per-island fallback inside fetchMpIslandDirectory)
+          void fetchMpIslandDirectory().then((dir) => {
+            if (disposed) return;
+            setIslandCounts(dir.counts);
+            setIslandPlayers(dir.playersByIsland);
+            if (dir.error) {
+              setMpPresenceError('Pantauan semua level gagal dimuat. Coba segarkan.');
+            }
+          });
+        }
+      },
+    );
+
+    return () => {
+      disposed = true;
+      unsubDir();
+    };
+  }, [mpMode, fbAuthUid]);
 
   // Clean up Firestore multiplayer presence when leaving GamePlayView completely
   useEffect(() => {
@@ -1522,90 +1558,6 @@ export function GamePlayView({
       }
     };
   }, []);
-
-  // Subscribe to active Firestore study party (works across Vercel & AI Studio for Google & Anonymous users)
-  useEffect(() => {
-    if (!fsPartyCode) return;
-    let unsub = () => {};
-    let active = true;
-
-    const attach = (fbU: typeof auth.currentUser) => {
-      unsub();
-      if (!active || !hasFirebaseMpAuth(fbU) || !fbU) return;
-      unsub = subscribeMpParty(
-        fsPartyCode,
-        fbU.uid,
-        (nextParty) => {
-          if (!active) return;
-          if (!nextParty) {
-            setFsPartyCode(null);
-            setParty(null);
-            fsTriggerSyncRef.current?.(true);
-            return;
-          }
-          setParty(nextParty);
-        },
-        (invite) => {
-          if (!active) return;
-          handleIncomingPartyInviteRef.current(invite.fromName, invite.questTitle, invite.islandSlug);
-        },
-      );
-    };
-
-    if (hasFirebaseMpAuth(auth.currentUser)) {
-      attach(auth.currentUser);
-    }
-    const unsubAuth = onAuthStateChanged(auth, (fbU) => {
-      attach(fbU);
-    });
-
-    return () => {
-      active = false;
-      unsubAuth();
-      unsub();
-    };
-  }, [fsPartyCode]);
-
-  // Poll active HTTP study party for classroom accounts when WebSocket is unavailable
-  useEffect(() => {
-    if (!httpPartyCode || fsPartyCode) return;
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const res = await apiFetch<{
-          party: (PartyState & { inviteSeq?: number; inviteFromName?: string; inviteQuestTitle?: string }) | null;
-        }>(`/api/multiplayer/party/state?code=${encodeURIComponent(httpPartyCode)}`);
-        if (cancelled) return;
-        if (!res.party) {
-          setHttpPartyCode(null);
-          setParty(null);
-          return;
-        }
-        setParty({
-          code: res.party.code,
-          islandSlug: res.party.islandSlug,
-          memberIds: res.party.memberIds,
-          members: res.party.members,
-        });
-        const seq = Number(res.party.inviteSeq || 0);
-        if (seq > httpPartyInviteSeqRef.current && res.party.inviteQuestTitle) {
-          httpPartyInviteSeqRef.current = seq;
-          const targetSlug = res.party.islandSlug || islandSlugRef.current;
-          const fromName = res.party.inviteFromName || 'Teman';
-          handleIncomingPartyInviteRef.current(fromName, res.party.inviteQuestTitle, targetSlug);
-        }
-      } catch {
-        // ignore transient poll error
-      }
-    };
-    const timer = setInterval(() => {
-      void poll();
-    }, 2000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [httpPartyCode, fsPartyCode]);
 
   const getIslandTargetStatus = useCallback(
     (targetSlug: string) => {
@@ -1778,48 +1730,6 @@ export function GamePlayView({
       maxPlayers,
     ],
   );
-
-  handleIncomingPartyInviteRef.current = (fromName: string, questTitle: string, targetSlug: string) => {
-    const safeTarget = targetSlug || islandSlugRef.current;
-    const targetLabel = getIslandLabel(safeTarget);
-    // Avoid double-triggering on the inviter's own device right after sending
-    if (Date.now() - lastSentInviteAtRef.current < 3500 && safeTarget === islandSlugRef.current) {
-      return;
-    }
-
-    if (safeTarget !== islandSlugRef.current) {
-      if (isIslandUnlocked(safeTarget)) {
-        setPendingPartyInvite(null);
-        setActivePanel(null);
-        switchIsland(safeTarget);
-        const msg = `${fromName} mengajak kelompok — langsung menuju ${targetLabel}!`;
-        setPartyNotice({ type: 'success', text: msg });
-        showToast(msg);
-      } else {
-        const msg = `${fromName} mengajak ke ${targetLabel}, tetapi pulau tersebut masih terkunci untuk levelmu.`;
-        setPendingPartyInvite({
-          fromName,
-          questTitle,
-          islandSlug: safeTarget,
-          islandLabel: targetLabel,
-        });
-        setPartyNotice({ type: 'error', text: msg });
-        showToast(msg);
-      }
-      return;
-    }
-
-    setPendingPartyInvite(null);
-    setActivePanel((prev) => (prev === 'party' ? null : prev));
-    if (mpModeRef.current === 'firestore') {
-      fsTriggerSyncRef.current?.(true);
-    } else if (mpModeRef.current === 'http') {
-      httpSyncTriggerRef.current?.();
-    }
-    const msg = `${fromName} mengajak kelompok di ${targetLabel}: ${questTitle}!`;
-    setPartyNotice({ type: 'success', text: msg });
-    showToast(msg);
-  };
 
   const handleSaveAndExit = async () => {
     setSavingExit(true);
@@ -2168,9 +2078,8 @@ export function GamePlayView({
     }
   };
 
-  const handleConnectGoogleForParty = async () => {
-    setPartyNotice(null);
-    setPartyBusy(true);
+  const handleConnectGoogleForMp = async () => {
+    setMpAuthBusy(true);
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
       if (!cred.user?.emailVerified) {
@@ -2178,13 +2087,10 @@ export function GamePlayView({
       }
       const idToken = await cred.user.getIdToken();
       setAuthToken(idToken, 'firebase');
-      setPartyNeedsGoogle(false);
-      if (mpModeRef.current !== 'ws') {
-        setMpMode('firestore');
-      }
-      const msg = `Akun Google (${cred.user.email || 'aktif'}) terhubung! Silakan klik "Buat Kode Kelompok" atau "Gabung Kelompok".`;
-      setPartyNotice({ type: 'success', text: msg });
-      showToast(msg);
+      setFbAuthUid(cred.user.uid);
+      setMpPresenceError(null);
+      setMpMode('firestore');
+      showToast(`Akun Google (${cred.user.email || 'aktif'}) terhubung ke ruang live otomatis!`);
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
       const msg =
@@ -2195,354 +2101,9 @@ export function GamePlayView({
             : err instanceof Error
               ? err.message
               : 'Gagal menghubungkan akun Google.';
-      setPartyNotice({ type: 'error', text: msg });
       showToast(msg);
     } finally {
-      setPartyBusy(false);
-    }
-  };
-
-  const handleCreateParty = async () => {
-    setPartyNotice(null);
-    setPartyNeedsGoogle(false);
-    const myName = user.avatarConfig?.characterName || user.displayName || 'Petualang';
-    const mySlotId =
-      wsMyUserId && wsMyUserId > 0
-        ? wsMyUserId
-        : computeStableSlotId(auth.currentUser?.uid || user.uid, user.id > 0 ? user.id : undefined);
-
-    setPartyBusy(true);
-    try {
-      await auth.authStateReady().catch(() => {});
-
-      // Prefer WebSocket when actively connected on WS-capable classroom server
-      if (wsRef.current?.readyState === WebSocket.OPEN && !hasFirebaseMpAuth(auth.currentUser)) {
-        wsRef.current.send(JSON.stringify({ type: 'party:create' }));
-        setTimeout(() => setPartyBusy(false), 1200);
-        return;
-      }
-
-      // Ensure Firebase session (Google OR Anonymous for non-Google classroom/local accounts)
-      let fbActive = hasFirebaseMpAuth(auth.currentUser);
-      let anonDisabled = isAnonymousProviderDisabled();
-      if (!fbActive) {
-        const anon = await ensureAnonymousFirebaseSession();
-        fbActive = Boolean(anon.user);
-        anonDisabled = anon.disabled;
-      }
-
-      if (fbActive) {
-        if (mpModeRef.current !== 'ws') {
-          setMpMode('firestore');
-        }
-        const code = await createMpParty(islandSlug);
-        const fbSlotId =
-          wsMyUserId && wsMyUserId > 0
-            ? wsMyUserId
-            : computeStableSlotId(auth.currentUser?.uid || user.uid, user.id > 0 ? user.id : undefined);
-        setFsPartyCode(code);
-        fsPartyCodeRef.current = code;
-        setHttpPartyCode(null);
-        setParty({
-          code,
-          islandSlug,
-          memberIds: [fbSlotId],
-          members: [{ userId: fbSlotId, characterName: myName, level: user.level }],
-        });
-        fsTriggerSyncRef.current?.(true);
-        const msg = `Kelompok Belajar ${code} dibuat! Bagikan kode ini ke teman.`;
-        setPartyNotice({ type: 'success', text: msg });
-        showToast(msg);
-        return;
-      }
-
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'party:create' }));
-        setTimeout(() => setPartyBusy(false), 1200);
-        return;
-      }
-
-      // HTTP Postgres party fallback only if user has an active backend session token
-      const activeToken = await getActiveToken();
-      if (!activeToken) {
-        setPartyNeedsGoogle(true);
-        const msg = anonDisabled
-          ? 'Agar akun tanpa Google bisa membuat kode kelompok langsung lewat database Firebase, aktifkan menu "Anonymous" di Firebase Authentication > Sign-in method (atau hubungkan Akun Google sementara).'
-          : 'Koneksi database kelompok belum siap. Coba muat ulang atau aktifkan login Anonymous di Firebase Console.';
-        setPartyNotice({ type: 'error', text: msg });
-        showToast(msg);
-        return;
-      }
-
-      const res = await apiFetch<{ party: PartyState }>('/api/multiplayer/party/create', {
-        method: 'POST',
-        body: JSON.stringify({ islandSlug }),
-      });
-      setHttpPartyCode(res.party.code);
-      httpPartyInviteSeqRef.current = 0;
-      setParty(res.party);
-      const msg = `Kelompok Belajar ${res.party.code} dibuat! Bagikan kode ini ke teman.`;
-      setPartyNotice({ type: 'success', text: msg });
-      showToast(msg);
-    } catch (err: unknown) {
-      const raw = err instanceof Error ? err.message : '';
-      const serverBlocked =
-        isApiUnavailableError(err) ||
-        raw.includes('(401)') ||
-        raw.includes('Autentikasi') ||
-        raw.includes('Sesi tidak valid') ||
-        raw.includes('Anonymous');
-      if (serverBlocked) {
-        setPartyNeedsGoogle(true);
-      }
-      const errMsg = raw.includes('Anonymous')
-        ? raw
-        : serverBlocked
-          ? 'Server database belum aktif dan login Anonymous di Firebase belum dinyalakan. Aktifkan "Anonymous" di Firebase Console agar akun tanpa Google bisa membuat kode kelompok.'
-          : raw || 'Gagal membuat kode kelompok.';
-      setPartyNotice({ type: 'error', text: errMsg });
-      showToast(errMsg);
-    } finally {
-      setPartyBusy(false);
-    }
-  };
-
-  const handleJoinParty = async () => {
-    setPartyNotice(null);
-    setPartyNeedsGoogle(false);
-    const cleanedCode = partyInput.trim().toUpperCase();
-    if (!cleanedCode) {
-      setPartyNotice({ type: 'error', text: 'Masukkan kode kelompok terlebih dahulu (contoh: TIM-123).' });
-      return;
-    }
-    const myName = user.avatarConfig?.characterName || user.displayName || 'Petualang';
-
-    setPartyBusy(true);
-    try {
-      await auth.authStateReady().catch(() => {});
-
-      if (wsRef.current?.readyState === WebSocket.OPEN && !hasFirebaseMpAuth(auth.currentUser)) {
-        wsRef.current.send(JSON.stringify({ type: 'party:join', code: cleanedCode }));
-        setTimeout(() => setPartyBusy(false), 1200);
-        return;
-      }
-
-      let fbActive = hasFirebaseMpAuth(auth.currentUser);
-      let anonDisabled = isAnonymousProviderDisabled();
-      if (!fbActive) {
-        const anon = await ensureAnonymousFirebaseSession();
-        fbActive = Boolean(anon.user);
-        anonDisabled = anon.disabled;
-      }
-
-      if (fbActive) {
-        if (mpModeRef.current !== 'ws') {
-          setMpMode('firestore');
-        }
-        const joined = await joinMpParty(cleanedCode);
-        const fbSlotId =
-          wsMyUserId && wsMyUserId > 0
-            ? wsMyUserId
-            : computeStableSlotId(auth.currentUser?.uid || user.uid, user.id > 0 ? user.id : undefined);
-        setFsPartyCode(joined.code);
-        fsPartyCodeRef.current = joined.code;
-        setHttpPartyCode(null);
-        setPartyInput('');
-        const targetIsland = joined.islandSlug || islandSlug;
-        setParty({
-          code: joined.code,
-          islandSlug: targetIsland,
-          memberIds: [fbSlotId],
-          members: [
-            {
-              userId: fbSlotId,
-              characterName: myName,
-              level: user.level,
-              islandSlug: targetIsland,
-              isOnline: true,
-            },
-          ],
-        });
-        if (targetIsland !== islandSlug && isIslandUnlocked(targetIsland)) {
-          switchIsland(targetIsland);
-          const msg = `Berhasil bergabung ke Kelompok ${joined.code} dan masuk ke ${getIslandLabel(targetIsland)}!`;
-          setPartyNotice({ type: 'success', text: msg });
-          showToast(msg);
-        } else {
-          fsTriggerSyncRef.current?.(true);
-          const msg =
-            targetIsland !== islandSlug
-              ? `Berhasil bergabung ke Kelompok ${joined.code}! Kelompok ini sedang di ${getIslandLabel(targetIsland)}.`
-              : `Berhasil bergabung ke Kelompok ${joined.code}!`;
-          setPartyNotice({ type: 'success', text: msg });
-          showToast(msg);
-        }
-        return;
-      }
-
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'party:join', code: cleanedCode }));
-        setTimeout(() => setPartyBusy(false), 1200);
-        return;
-      }
-
-      const activeToken = await getActiveToken();
-      if (!activeToken) {
-        setPartyNeedsGoogle(true);
-        const msg = anonDisabled
-          ? 'Agar akun tanpa Google bisa bergabung ke kelompok lewat database Firebase, aktifkan menu "Anonymous" di Firebase Authentication > Sign-in method (atau hubungkan Akun Google sementara).'
-          : 'Koneksi database kelompok belum siap. Coba muat ulang atau aktifkan login Anonymous di Firebase Console.';
-        setPartyNotice({ type: 'error', text: msg });
-        showToast(msg);
-        return;
-      }
-
-      const res = await apiFetch<{ party: PartyState & { inviteSeq?: number } }>(
-        '/api/multiplayer/party/join',
-        {
-          method: 'POST',
-          body: JSON.stringify({ code: cleanedCode }),
-        },
-      );
-      setHttpPartyCode(res.party.code);
-      httpPartyInviteSeqRef.current = Number(res.party.inviteSeq || 0);
-      setPartyInput('');
-      setParty(res.party);
-      const httpIsland = res.party.islandSlug;
-      if (httpIsland && httpIsland !== islandSlug && isIslandUnlocked(httpIsland)) {
-        switchIsland(httpIsland);
-        const msg = `Berhasil bergabung ke Kelompok ${res.party.code} di ${getIslandLabel(httpIsland)}!`;
-        setPartyNotice({ type: 'success', text: msg });
-        showToast(msg);
-      } else {
-        const msg = `Berhasil bergabung ke Kelompok ${res.party.code}!`;
-        setPartyNotice({ type: 'success', text: msg });
-        showToast(msg);
-      }
-    } catch (err: unknown) {
-      const raw = err instanceof Error ? err.message : '';
-      const serverBlocked =
-        isApiUnavailableError(err) ||
-        raw.includes('(401)') ||
-        raw.includes('Autentikasi') ||
-        raw.includes('Sesi tidak valid') ||
-        raw.includes('Anonymous');
-      if (serverBlocked) {
-        setPartyNeedsGoogle(true);
-      }
-      const errMsg = raw.includes('Anonymous')
-        ? raw
-        : serverBlocked
-          ? 'Server database belum aktif dan login Anonymous di Firebase belum dinyalakan. Aktifkan "Anonymous" di Firebase Console agar akun tanpa Google bisa bergabung ke kelompok.'
-          : raw || 'Gagal bergabung ke kelompok.';
-      setPartyNotice({ type: 'error', text: errMsg });
-      showToast(errMsg);
-    } finally {
-      setPartyBusy(false);
-    }
-  };
-
-  const handleLeaveParty = async () => {
-    setPartyNotice(null);
-    await auth.authStateReady().catch(() => {});
-    if (fsPartyCode && hasFirebaseMpAuth(auth.currentUser)) {
-      setPartyBusy(true);
-      try {
-        await leaveMpParty(fsPartyCode);
-        setFsPartyCode(null);
-        fsPartyCodeRef.current = null;
-        setParty(null);
-        fsTriggerSyncRef.current?.(true);
-        const msg = 'Kamu telah keluar dari Kelompok Belajar.';
-        setPartyNotice({ type: 'success', text: msg });
-        showToast(msg);
-      } finally {
-        setPartyBusy(false);
-      }
-      return;
-    }
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'party:leave' }));
-      setParty(null);
-      return;
-    }
-    if (httpPartyCode) {
-      setPartyBusy(true);
-      try {
-        await apiFetch('/api/multiplayer/party/leave', {
-          method: 'POST',
-          body: JSON.stringify({ code: httpPartyCode }),
-        });
-      } finally {
-        setHttpPartyCode(null);
-        setParty(null);
-        setPartyBusy(false);
-      }
-    }
-  };
-
-  const handleInvitePartyQuest = async (questTitle: string) => {
-    setPartyNotice(null);
-    await auth.authStateReady().catch(() => {});
-    const activeCode = fsPartyCode || party?.code;
-    const targetSlug = islandSlugRef.current;
-    const myIslandLabel = getIslandLabel(targetSlug);
-    lastSentInviteAtRef.current = Date.now();
-
-    const finishInviterDirectMove = () => {
-      setPendingPartyInvite(null);
-      setActivePanel((prev) => (prev === 'party' ? null : prev));
-      if (mpModeRef.current === 'firestore') {
-        fsTriggerSyncRef.current?.(true);
-      } else if (mpModeRef.current === 'http') {
-        httpSyncTriggerRef.current?.();
-      }
-      const msg = `Ajakan dikirim! Kamu dan anggota kelompok langsung menuju ${myIslandLabel}!`;
-      setPartyNotice({ type: 'success', text: msg });
-      showToast(msg);
-    };
-
-    if (fsPartyCode && hasFirebaseMpAuth(auth.currentUser)) {
-      const fromName = user.avatarConfig?.characterName || user.displayName || 'Teman';
-      const ok = await sendMpPartyChallenge(fsPartyCode, questTitle, fromName, targetSlug);
-      if (ok) {
-        finishInviterDirectMove();
-      } else {
-        const msg = 'Gagal mengirim ajakan ke anggota kelompok.';
-        setPartyNotice({ type: 'error', text: msg });
-        showToast(msg);
-      }
-      return;
-    }
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({
-          type: 'party:invite_quest',
-          questTitle,
-          islandSlug: targetSlug,
-        }),
-      );
-      finishInviterDirectMove();
-      return;
-    }
-    if (activeCode) {
-      try {
-        const res = await apiFetch<{ ok: boolean; party?: PartyState & { inviteSeq?: number } }>(
-          '/api/multiplayer/party/invite',
-          {
-            method: 'POST',
-            body: JSON.stringify({ code: activeCode, questTitle, islandSlug: targetSlug }),
-          },
-        );
-        if (res.party?.inviteSeq) {
-          httpPartyInviteSeqRef.current = res.party.inviteSeq;
-        }
-        finishInviterDirectMove();
-      } catch (err: unknown) {
-        const errMsg = err instanceof Error ? err.message : 'Gagal mengirim ajakan ke kelompok.';
-        setPartyNotice({ type: 'error', text: errMsg });
-        showToast(errMsg);
-      }
+      setMpAuthBusy(false);
     }
   };
 
@@ -2554,7 +2115,7 @@ export function GamePlayView({
     (isEnglishIsland ? 'KAMPUNG INGGRIS ISLAND' : 'SMILE CENTRAL');
   const fallbackSlotId = computeStableSlotId(
     auth.currentUser?.uid || user.uid,
-    user.id > 0 ? user.id : undefined,
+    mpMode === 'firestore' ? undefined : user.id > 0 ? user.id : undefined,
   );
   const effectiveMyUserId = wsMyUserId && wsMyUserId > 0 ? wsMyUserId : fallbackSlotId;
   const allRoomPlayers: IslandDirectoryPlayer[] = (() => {
@@ -2567,7 +2128,7 @@ export function GamePlayView({
         xp: isMe ? user.xp : p.xp ?? 0,
         level: isMe ? user.level : p.level,
         islandSlug,
-        partyCode: p.partyCode ?? party?.code ?? null,
+        partyCode: null,
       });
     }
     if (!byId.has(effectiveMyUserId)) {
@@ -2577,7 +2138,7 @@ export function GamePlayView({
         xp: user.xp,
         level: user.level,
         islandSlug,
-        partyCode: party?.code ?? null,
+        partyCode: null,
       });
     }
     return Array.from(byId.values()).sort(
@@ -3200,7 +2761,7 @@ export function GamePlayView({
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-slate-700 cursor-pointer"
               >
                 <Users className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                <span>{isEnglishIsland ? 'Party' : 'Kelompok'}</span>
+                <span>{isEnglishIsland ? 'Online Players' : 'Pemain Online'}</span>
               </button>
               <button
                 type="button"
@@ -3402,22 +2963,23 @@ export function GamePlayView({
           </button>
 
           <div className="mt-1 flex items-center justify-between gap-1 text-[9px] font-bold">
-            <span className={wsConnected ? 'text-emerald-300' : 'text-amber-300'}>
+            <span
+              className={
+                wsConnected && mpMode === 'firestore'
+                  ? 'text-emerald-300'
+                  : wsConnected
+                    ? 'text-amber-300'
+                    : 'text-amber-300'
+              }
+            >
               {wsConnected
-                ? isEnglishIsland
-                  ? 'Open Multiplayer · No Code Needed'
-                  : 'Multiplayer Terbuka · Tanpa Kode'
+                ? mpMode === 'firestore'
+                  ? isEnglishIsland
+                    ? 'Auto Live · Up to 20 Players'
+                    : 'Otomatis Live · Maks. 20 Pemain'
+                  : 'Mode Lokal (Fallback)'
                 : mpPresenceError || 'Menghubungkan Multiplayer...'}
             </span>
-            {party && (
-              <button
-                type="button"
-                onClick={() => setActivePanel('party')}
-                className="rounded bg-blue-600/60 px-1.5 py-0.5 text-[9px] font-extrabold text-cyan-100 hover:bg-blue-500 cursor-pointer shrink-0"
-              >
-                {party.code} · {party.memberIds.length}/4
-              </button>
-            )}
           </div>
 
           {recentJoinBanner && (
@@ -3506,42 +3068,6 @@ export function GamePlayView({
                   {totalOnlineAllLevels} Online →
                 </span>
               </button>
-            </div>
-          )}
-
-          {pendingPartyInvite && (
-            <div className="mt-1.5 rounded-lg border border-blue-400/50 bg-blue-600/25 p-2 text-[10px] text-white space-y-1.5">
-              <div className="flex items-start justify-between gap-1.5">
-                <div className="font-bold leading-snug">
-                  {pendingPartyInvite.fromName} mengajak ke {pendingPartyInvite.islandLabel}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPendingPartyInvite(null)}
-                  className="text-slate-300 hover:text-white shrink-0 cursor-pointer"
-                  aria-label="Tutup ajakan"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-              {pendingPartyInvite.islandSlug !== islandSlug ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = pendingPartyInvite.islandSlug;
-                    setPendingPartyInvite(null);
-                    setActivePanel(null);
-                    switchIsland(target);
-                  }}
-                  className="w-full rounded-md bg-emerald-500 px-2 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-emerald-400 cursor-pointer"
-                >
-                  Ikut ke {pendingPartyInvite.islandLabel} →
-                </button>
-              ) : (
-                <div className="text-[9px] font-semibold text-emerald-200">
-                  Kamu sudah di pulau yang sama ({pendingPartyInvite.islandLabel}).
-                </div>
-              )}
             </div>
           )}
         </div>
@@ -4211,10 +3737,6 @@ export function GamePlayView({
           foundMode={tuanGuruFound}
           hasBadge={(user.badges || []).includes('tuan_guru_scholar')}
           carriedTrash={carriedTrash}
-          party={party}
-          onInviteParty={() => {
-            void handleInvitePartyQuest('Misi Khusus Tuan Guru di Pulau');
-          }}
           onClose={() => setShowTuanGuruModal(false)}
           onMissionSuccess={(updatedUser, badgeUnlocked) => {
             onUserUpdated(updatedUser);
@@ -4451,30 +3973,72 @@ export function GamePlayView({
         </ModalShell>
       )}
 
-      {/* Party / Open Multiplayer & Live Level Monitor Modal */}
+      {/* Automatic 20-Player Multiplayer & Live Level Monitor Modal */}
       {activePanel === 'party' && (
         <ModalShell
-          title="Multiplayer Terbuka & Pantauan Pemain Aktif"
-          onClose={() => {
-            setPartyNotice(null);
-            setActivePanel(null);
-          }}
+          title="Pemain Online & Pantauan Level (Otomatis)"
+          onClose={() => setActivePanel(null)}
         >
           <div className="space-y-5">
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 space-y-1">
+            <div
+              className={`rounded-xl border p-3.5 space-y-2 ${
+                mpMode === 'firestore'
+                  ? 'border-emerald-200 bg-emerald-50'
+                  : 'border-amber-200 bg-amber-50'
+              }`}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-emerald-900">
-                  Multiplayer Terbuka Aktif · Tanpa Perlu Kode Tim
+                <span
+                  className={`text-xs font-extrabold ${
+                    mpMode === 'firestore' ? 'text-emerald-900' : 'text-amber-900'
+                  }`}
+                >
+                  {mpMode === 'firestore'
+                    ? 'Multiplayer Otomatis Aktif · Maks. 20 Pemain/Level'
+                    : 'Akun Ini Belum Terhubung ke Ruang Global'}
                 </span>
-                <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                <span
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold text-white tabular-nums ${
+                    mpMode === 'firestore' ? 'bg-emerald-600' : 'bg-amber-600'
+                  }`}
+                >
                   {totalOnlineAllLevels} Pemain Online
                 </span>
               </div>
-              <p className="text-xs leading-relaxed text-emerald-900/90">
-                Siapa pun yang masuk di level/pulau yang sama otomatis langsung bertemu &amp;
-                bermain bersama secara live. Gunakan pantauan di bawah untuk melihat akun yang
-                sedang aktif di setiap level dan langsung bergabung.
+              <p
+                className={`text-xs leading-relaxed ${
+                  mpMode === 'firestore' ? 'text-emerald-900/90' : 'text-amber-900'
+                }`}
+              >
+                {mpMode === 'firestore'
+                  ? 'Baik masuk dengan akun Google maupun tanpa Google, hingga 20 pemain di level yang sama otomatis langsung bermain bersama dalam 1 ruangan live.'
+                  : 'Agar pemain tanpa akun Google otomatis bergabung ke ruang 20 pemain yang sama dengan pemain Google, aktifkan "Anonymous" di Firebase Authentication > Sign-in method (cukup sekali saja).'}
               </p>
+              {mpMode !== 'firestore' && !hasFirebaseMpAuth(auth.currentUser) && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <a
+                    href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
+                  >
+                    Buka Pengaturan Firebase
+                  </a>
+                  <button
+                    type="button"
+                    disabled={mpAuthBusy}
+                    onClick={() => void handleConnectGoogleForMp()}
+                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {mpAuthBusy ? 'Menghubungkan...' : 'Masuk Google (Opsional)'}
+                  </button>
+                </div>
+              )}
+              {mpPresenceError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700">
+                  {mpPresenceError}
+                </div>
+              )}
             </div>
 
             {/* Live Players in Current Level */}
@@ -4487,7 +4051,7 @@ export function GamePlayView({
                   {playerCount}/{maxPlayers} Pemain
                 </span>
               </div>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
                 {allRoomPlayers.map((p, idx) => (
                   <div
                     key={p.userId}
@@ -4527,7 +4091,7 @@ export function GamePlayView({
                   Segarkan
                 </button>
               </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 max-h-72 overflow-y-auto pr-1">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 max-h-80 overflow-y-auto pr-1">
                 {ARCHIPELAGO_TABS.slice()
                   .sort((a, b) => {
                     const ca = getCountForIsland(a.slug);
@@ -4586,7 +4150,7 @@ export function GamePlayView({
                                       : 'bg-slate-800 text-white hover:bg-slate-700'
                               }`}
                             >
-                              {unlocked ? (count > 0 ? 'Gabung Tanpa Kode' : 'Masuk Level') : 'Buka Level'}
+                              {unlocked ? (count > 0 ? 'Gabung Main' : 'Masuk Level') : 'Buka Level'}
                             </button>
                           )}
                         </div>
@@ -4622,268 +4186,6 @@ export function GamePlayView({
                     );
                   })}
               </div>
-            </div>
-
-            {/* Optional Study Party Code Section */}
-            <div className="border-t border-slate-100 pt-4 space-y-3">
-              <div>
-                <div className="text-xs font-extrabold text-slate-800">
-                  Kode Kelompok Khusus (Opsional)
-                </div>
-                <p className="text-[11px] text-slate-500">
-                  Gunakan jika ingin mengajak maksimal 4 teman berpindah pulau atau mengerjakan misi
-                  bersama sekaligus.
-                </p>
-              </div>
-
-              {partyNotice && (
-                <div
-                  className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold space-y-2 ${
-                    partyNotice.type === 'error'
-                      ? 'border-rose-200 bg-rose-50 text-rose-700'
-                      : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                  }`}
-                >
-                  <div>{partyNotice.text}</div>
-                  {partyNeedsGoogle && !hasFirebaseMpAuth(auth.currentUser) && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <a
-                        href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
-                      >
-                        Buka Pengaturan Anonymous Firebase
-                      </a>
-                      <button
-                        type="button"
-                        disabled={partyBusy}
-                        onClick={() => void handleConnectGoogleForParty()}
-                        className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-                      >
-                        Atau Hubungkan Akun Google
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {!party &&
-                !partyNotice &&
-                !hasFirebaseMpAuth(auth.currentUser) &&
-                wsRef.current?.readyState !== WebSocket.OPEN &&
-                isAnonymousProviderDisabled() && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
-                    <span>
-                      Login Anonymous di Firebase belum diaktifkan. Aktifkan di Firebase Console
-                      agar akun tanpa Google langsung terhubung, atau hubungkan Akun Google sementara.
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <a
-                        href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
-                      >
-                        Pengaturan Firebase
-                      </a>
-                      <button
-                        type="button"
-                        disabled={partyBusy}
-                        onClick={() => void handleConnectGoogleForParty()}
-                        className="rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
-                      >
-                        Hubungkan Google
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-              {party ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs text-emerald-700 font-semibold">
-                        Kode Kelompok Aktif
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <div className="text-xl font-extrabold text-emerald-950 font-mono-tabular">
-                          {party.code}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(party.code);
-                            setPartyNotice({
-                              type: 'success',
-                              text: `Kode ${party.code} disalin! Bagikan ke teman sekelompok.`,
-                            });
-                          }}
-                          className="rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
-                        >
-                          Salin Kode
-                        </button>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={partyBusy}
-                      onClick={() => void handleLeaveParty()}
-                      className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50 cursor-pointer"
-                    >
-                      Keluar Kelompok
-                    </button>
-                  </div>
-
-                  {pendingPartyInvite && pendingPartyInvite.islandSlug !== islandSlug && (
-                    <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-blue-900">
-                        {pendingPartyInvite.fromName} mengajak bermain di{' '}
-                        <span className="font-bold">{pendingPartyInvite.islandLabel}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const target = pendingPartyInvite.islandSlug;
-                          setPendingPartyInvite(null);
-                          setActivePanel(null);
-                          switchIsland(target);
-                        }}
-                        className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
-                      >
-                        Ikut ke {pendingPartyInvite.islandLabel} →
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs font-bold text-slate-700">
-                      <span>Anggota ({party.memberIds.length}/4):</span>
-                      {party.islandSlug && party.islandSlug !== islandSlug && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActivePanel(null);
-                            switchIsland(party.islandSlug);
-                          }}
-                          className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
-                        >
-                          Gabung ke {getIslandLabel(party.islandSlug)} →
-                        </button>
-                      )}
-                    </div>
-                    {party.memberIds.map((id) => {
-                      const remoteMatch = remotePlayers.find((p) => p.userId === id);
-                      const memberMeta = party.members?.find((m) => m.userId === id);
-                      const isMe = id === effectiveMyUserId;
-                      const displayName = isMe
-                        ? `${user.avatarConfig?.characterName || user.displayName} (Kamu)`
-                        : remoteMatch?.characterName || memberMeta?.characterName || `Siswa #${id}`;
-                      const lvl = isMe ? user.level : remoteMatch?.level || memberMeta?.level || 1;
-                      const memberIsland = isMe
-                        ? islandSlug
-                        : remoteMatch?.islandSlug || memberMeta?.islandSlug || party.islandSlug;
-                      const sameIsland = memberIsland === islandSlug;
-                      return (
-                        <div
-                          key={id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-800 border border-emerald-100"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`h-2 w-2 rounded-full shrink-0 ${
-                                isMe || remoteMatch || memberMeta?.isOnline
-                                  ? 'bg-emerald-500'
-                                  : 'bg-slate-300'
-                              }`}
-                            />
-                            <span className="truncate">{displayName}</span>
-                            {memberIsland && (
-                              <span
-                                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                                  sameIsland
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-amber-100 text-amber-800'
-                                }`}
-                              >
-                                {getIslandLabel(memberIsland)}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {!isMe && memberIsland && !sameIsland && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setActivePanel(null);
-                                  switchIsland(memberIsland);
-                                }}
-                                className="rounded-md bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-blue-700 cursor-pointer"
-                              >
-                                Ikut ke Pulau
-                              </button>
-                            )}
-                            <span className="text-slate-500">Lv.{lvl}</span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const questTitle =
-                        quests.find((q) => q.islandSlug === islandSlug)?.title || 'Tantangan Pulau';
-                      void handleInvitePartyQuest(questTitle);
-                    }}
-                    className="w-full rounded-xl bg-blue-700 py-2.5 text-xs font-bold text-white hover:bg-blue-800 cursor-pointer"
-                  >
-                    Ajak Kelompok Langsung ke Pulau Ini ({getIslandLabel(islandSlug)})
-                  </button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-                    <div className="font-bold text-sm text-slate-900">Buat Kelompok Baru</div>
-                    <p className="text-xs text-slate-600">
-                      Dapatkan kode tim 6 karakter untuk dibagikan kepada teman sekelas.
-                    </p>
-                    <button
-                      type="button"
-                      disabled={partyBusy}
-                      onClick={() => void handleCreateParty()}
-                      className="w-full rounded-lg bg-blue-700 py-2 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
-                    >
-                      {partyBusy ? 'Memproses...' : 'Buat Kode Kelompok'}
-                    </button>
-                  </div>
-
-                  <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-                    <div className="font-bold text-sm text-slate-900">Gabung Kode Kelompok</div>
-                    <input
-                      type="text"
-                      placeholder="Contoh: TIM-123"
-                      value={partyInput}
-                      onChange={(e) => setPartyInput(e.target.value.toUpperCase())}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !partyBusy) {
-                          void handleJoinParty();
-                        }
-                      }}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono-tabular focus:border-blue-600 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={partyBusy}
-                      onClick={() => void handleJoinParty()}
-                      className="w-full rounded-lg bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-                    >
-                      {partyBusy ? 'Memproses...' : 'Gabung Kelompok'}
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         </ModalShell>
@@ -5028,8 +4330,8 @@ export function GamePlayView({
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-950">
               <span>
-                <strong>Multiplayer Terbuka Aktif:</strong> Semua pemain di level yang sama langsung
-                bermain bersama tanpa kode tim.
+                <strong>Multiplayer Otomatis Aktif:</strong> Hingga 20 pemain di level yang sama
+                langsung bermain bersama (tanpa kode tim).
               </span>
               <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-extrabold text-white tabular-nums shrink-0">
                 {totalOnlineAllLevels} Online Total
