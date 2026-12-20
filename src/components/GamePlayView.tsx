@@ -51,6 +51,7 @@ import type {
   VehicleType,
 } from '../babylon/islandScenes';
 import { getMazeLayoutForIsland } from '../babylon/mazeLayouts';
+import { getIslandSpecialFacilityBadges } from '../babylon/newLandmarks';
 import { apiFetch, getActiveToken, setAuthToken } from '../lib/api';
 import {
   auth,
@@ -105,6 +106,13 @@ import { BoatRaceModal } from './BoatRaceModal';
 import { CivicBuildingQuizModal, type CivicStationType } from './CivicBuildingQuizModal';
 import { EnglishVillageModal } from './EnglishVillageModal';
 import { ExplorerShopModal } from './ExplorerShopModal';
+import {
+  ObservatoryModal,
+  PlaygroundModal,
+  ReadingCornerModal,
+  SportsHallModal,
+  ZooModal,
+} from './FacilityModals';
 import { FishingGameModal } from './FishingGameModal';
 import { HabitsModal } from './HabitsModal';
 import { HospitalModal } from './HospitalModal';
@@ -339,6 +347,11 @@ export function GamePlayView({
   const [showShopModal, setShowShopModal] = useState(false);
   const [showKiteModal, setShowKiteModal] = useState(false);
   const [showMarbleModal, setShowMarbleModal] = useState(false);
+  const [showPlaygroundModal, setShowPlaygroundModal] = useState(false);
+  const [showReadingCornerModal, setShowReadingCornerModal] = useState(false);
+  const [showObservatoryModal, setShowObservatoryModal] = useState(false);
+  const [showZooModal, setShowZooModal] = useState(false);
+  const [showSportsHallModal, setShowSportsHallModal] = useState(false);
   const [showQrisModal, setShowQrisModal] = useState(false);
   const [incomingAdminCode, setIncomingAdminCode] = useState<string | null>(null);
   const lastToastedCodeRef = useRef<string>('');
@@ -2133,6 +2146,26 @@ export function GamePlayView({
         setShowPuzzleHomeworkModal(true);
         return;
       }
+      if (hotspot.kind === 'playground') {
+        setShowPlaygroundModal(true);
+        return;
+      }
+      if (hotspot.kind === 'reading_corner') {
+        setShowReadingCornerModal(true);
+        return;
+      }
+      if (hotspot.kind === 'observatory') {
+        setShowObservatoryModal(true);
+        return;
+      }
+      if (hotspot.kind === 'zoo') {
+        setShowZooModal(true);
+        return;
+      }
+      if (hotspot.kind === 'sports_hall') {
+        setShowSportsHallModal(true);
+        return;
+      }
       if (hotspot.kind === 'trash_bin') {
         setShowTrashModal(true);
         return;
@@ -2446,6 +2479,11 @@ export function GamePlayView({
       showShopModal ||
       showKiteModal ||
       showMarbleModal ||
+      showPlaygroundModal ||
+      showReadingCornerModal ||
+      showObservatoryModal ||
+      showZooModal ||
+      showSportsHallModal ||
       showQrisModal ||
       shortcutPrompt !== null ||
       roomFullModal !== null ||
@@ -3772,6 +3810,37 @@ export function GamePlayView({
         />
       )}
 
+      {showPlaygroundModal && (
+        <PlaygroundModal
+          soundEnabled={soundEnabled}
+          onClose={() => setShowPlaygroundModal(false)}
+        />
+      )}
+      {showReadingCornerModal && (
+        <ReadingCornerModal
+          soundEnabled={soundEnabled}
+          onClose={() => setShowReadingCornerModal(false)}
+        />
+      )}
+      {showObservatoryModal && (
+        <ObservatoryModal
+          soundEnabled={soundEnabled}
+          onClose={() => setShowObservatoryModal(false)}
+        />
+      )}
+      {showZooModal && (
+        <ZooModal
+          soundEnabled={soundEnabled}
+          onClose={() => setShowZooModal(false)}
+        />
+      )}
+      {showSportsHallModal && (
+        <SportsHallModal
+          soundEnabled={soundEnabled}
+          onClose={() => setShowSportsHallModal(false)}
+        />
+      )}
+
       {/* Eco Cleanup & Sorted Trash Bin Modal */}
       {showTrashModal && (
         <TrashCleanupModal
@@ -4848,6 +4917,28 @@ export function GamePlayView({
                         {islandObj?.description ||
                           'Jelajahi gedung bertingkat, tantangan hitung cepat, dan misi karakter.'}
                       </p>
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                          Taman Bermain
+                        </span>
+                        <span className="rounded bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-[10px] font-bold text-teal-800">
+                          Pojok Baca &amp; Mading
+                        </span>
+                        {getIslandSpecialFacilityBadges(tab.slug).map((badge) => (
+                          <span
+                            key={badge}
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                              badge === 'Observatorium'
+                                ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                                : badge === 'Kebun Binatang'
+                                  ? 'bg-green-50 border-green-200 text-green-800'
+                                  : 'bg-orange-50 border-orange-200 text-orange-800'
+                            }`}
+                          >
+                            {badge}
+                          </span>
+                        ))}
+                      </div>
                       {liveList.length > 0 && (
                         <div className="rounded-lg border border-cyan-200 bg-cyan-50/70 p-2 space-y-1">
                           <div className="text-[10px] font-extrabold text-cyan-900">

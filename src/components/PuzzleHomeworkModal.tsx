@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpen, CheckCircle2, Coins, KeyRound, Map, Sparkles, X, XCircle } from 'lucide-react';
+import { BookOpen, CheckCircle2, Coins, Heart, KeyRound, Library, Map, Pin, Sparkles, X, XCircle } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { shuffleOptionsRandom } from '../lib/shuffle';
 import type { UserProfile } from '../types/game';
@@ -17,7 +17,26 @@ export function PuzzleHomeworkModal({
   onClose,
   onUpdated,
 }: PuzzleHomeworkModalProps) {
-  const [tab, setTab] = useState<'homework' | 'map_puzzle'>('homework');
+  const [tab, setTab] = useState<'homework' | 'map_puzzle' | 'mading' | 'shelf'>('mading');
+  const [likedMading, setLikedMading] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('smile_mading_likes_v1');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const toggleMadingLike = (id: string) => {
+    setLikedMading((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      try {
+        localStorage.setItem('smile_mading_likes_v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -61,11 +80,85 @@ export function PuzzleHomeworkModal({
     map_puzzle: shuffleOptionsRandom(mapPuzzlePrompt.options, 1),
   }));
 
-  const activeData = tab === 'homework' ? homeworkPrompt : mapPuzzlePrompt;
-  const activeShuffled = shuffledByTab[tab];
+  const activeData = tab === 'map_puzzle' ? mapPuzzlePrompt : homeworkPrompt;
+  const activeShuffled = shuffledByTab[tab === 'map_puzzle' ? 'map_puzzle' : 'homework'];
   const canSolvePuzzle = tab === 'homework' || totalKeysCount >= 1;
 
-  const handleTabSwitch = (nextTab: 'homework' | 'map_puzzle') => {
+  const MADING_POSTERS = [
+    {
+      id: 'pantun',
+      tag: 'Pantun Literasi',
+      color: 'bg-yellow-50 border-yellow-300',
+      pinColor: 'text-rose-600',
+      title: 'Ayo Rajin Membaca!',
+      body: 'Pergi ke pantai membawa pita,\nSinggah sebentar melihat camar.\nBuku adalah jendela cita,\nMembaca tiap hari bikin pintar!',
+    },
+    {
+      id: 'antibully',
+      tag: 'Poster Karakter',
+      color: 'bg-rose-50 border-rose-300',
+      pinColor: 'text-blue-600',
+      title: 'Stop Bullying, Mulai Berteman',
+      body: 'Kata-kata yang baik membuat kelas terasa nyaman. Ajak teman yang sendiri, hargai perbedaan, dan segera lapor guru jika melihat perundungan.',
+    },
+    {
+      id: 'sains',
+      tag: 'Fakta Sains Seru',
+      color: 'bg-sky-50 border-sky-300',
+      pinColor: 'text-emerald-600',
+      title: 'Tahukah Kamu?',
+      body: 'Pohon bakau di pesisir pulau membantu mengurangi kekuatan ombak sekaligus menjadi rumah aman bagi ikan-ikan kecil!',
+    },
+    {
+      id: 'puisi',
+      tag: 'Karya Siswa',
+      color: 'bg-emerald-50 border-emerald-300',
+      pinColor: 'text-amber-600',
+      title: 'Puisi: Pulau Ilmu',
+      body: 'Di bawah langit biru yang damai,\nKami berlari mencari ilmu.\nDari perpustakaan sampai pantai,\nSemua belajar penuh senyumu.',
+    },
+    {
+      id: 'pengumuman',
+      tag: 'Pengumuman',
+      color: 'bg-indigo-50 border-indigo-300',
+      pinColor: 'text-violet-600',
+      title: 'Pojok Baca & Taman Baru!',
+      body: 'Sekarang di pulau tersedia Taman Bermain Anak (perosotan, luncuran & ayunan) serta Pojok Baca dengan buku, majalah, koran, dan cerpen.',
+    },
+    {
+      id: 'tips',
+      tag: 'Tips Belajar',
+      color: 'bg-orange-50 border-orange-300',
+      pinColor: 'text-teal-600',
+      title: 'Rumus Fokus 25-5',
+      body: 'Belajar fokus selama 25 menit tanpa gangguan, lalu istirahat ringan 5 menit untuk meregangkan badan dan minum air putih.',
+    },
+  ];
+
+  const SHELF_BOOKS = [
+    {
+      title: 'Ensiklopedia Mini Kepulauan',
+      topic: 'Geografi & Lingkungan',
+      desc: 'Mengenal ekosistem pantai, hutan bakau, bukit angin, serta cara menjaga kebersihan lingkungan pulau.',
+    },
+    {
+      title: 'Panduan 7 Kebiasaan Anak Indonesia Hebat',
+      topic: 'Karakter',
+      desc: 'Bangun pagi, beribadah, berolahraga, makan sehat, gemar belajar, bermasyarakat, dan tidur cepat.',
+    },
+    {
+      title: 'Kamus Cepat Literasi & Anti-Hoaks',
+      topic: 'Literasi Digital',
+      desc: 'Cara memeriksa sumber berita, membedakan fakta dan opini, serta etika sopan berkomunikasi di grup chat.',
+    },
+    {
+      title: 'Rumus Seru Numerasi Sehari-hari',
+      topic: 'Matematika',
+      desc: 'Menghitung diskon, persentase bekal sehat, kecepatan perjalanan, dan membaca grafik sederhana.',
+    },
+  ];
+
+  const handleTabSwitch = (nextTab: 'homework' | 'map_puzzle' | 'mading' | 'shelf') => {
     setTab(nextTab);
     setSelectedIdx(null);
     setFeedback(null);
@@ -131,34 +224,139 @@ export function PuzzleHomeworkModal({
           </button>
         </div>
 
-        <div className="flex border-b border-slate-200 bg-slate-50 px-6 pt-3 gap-2">
+        <div className="flex flex-wrap border-b border-slate-200 bg-slate-50 px-4 sm:px-6 pt-3 gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => handleTabSwitch('mading')}
+            className={`inline-flex items-center gap-1.5 rounded-t-xl px-3 py-2 text-xs font-extrabold cursor-pointer border-b-2 ${
+              tab === 'mading'
+                ? 'border-rose-600 bg-white text-rose-800'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Pin className="h-3.5 w-3.5" />
+            <span>Mading</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleTabSwitch('shelf')}
+            className={`inline-flex items-center gap-1.5 rounded-t-xl px-3 py-2 text-xs font-extrabold cursor-pointer border-b-2 ${
+              tab === 'shelf'
+                ? 'border-teal-700 bg-white text-teal-800'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Library className="h-3.5 w-3.5" />
+            <span>Rak Buku</span>
+          </button>
           <button
             type="button"
             onClick={() => handleTabSwitch('homework')}
-            className={`inline-flex items-center gap-2 rounded-t-xl px-4 py-2.5 text-xs font-extrabold cursor-pointer border-b-2 ${
+            className={`inline-flex items-center gap-1.5 rounded-t-xl px-3 py-2 text-xs font-extrabold cursor-pointer border-b-2 ${
               tab === 'homework'
                 ? 'border-blue-700 bg-white text-blue-800'
                 : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
           >
-            <BookOpen className="h-4 w-4" />
-            <span>Misi Pekerjaan Rumah (PR)</span>
+            <BookOpen className="h-3.5 w-3.5" />
+            <span>PR ({islandKeysCount}/3)</span>
           </button>
           <button
             type="button"
             onClick={() => handleTabSwitch('map_puzzle')}
-            className={`inline-flex items-center gap-2 rounded-t-xl px-4 py-2.5 text-xs font-extrabold cursor-pointer border-b-2 ${
+            className={`inline-flex items-center gap-1.5 rounded-t-xl px-3 py-2 text-xs font-extrabold cursor-pointer border-b-2 ${
               tab === 'map_puzzle'
                 ? 'border-amber-600 bg-white text-amber-900'
                 : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Map className="h-4 w-4" />
-            <span>Teka-Teki Kunci Peta ({totalKeysCount} Kunci)</span>
+            <Map className="h-3.5 w-3.5" />
+            <span>Kunci Peta ({totalKeysCount})</span>
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
+          {tab === 'mading' && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-amber-300 bg-amber-100/70 px-4 py-2.5 text-xs font-bold text-amber-950">
+                Papan Mading Perpustakaan — Baca karya siswa, pantun, fakta sains &amp; pengumuman pulau!
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {MADING_POSTERS.map((poster) => {
+                  const liked = likedMading.includes(poster.id);
+                  return (
+                    <div
+                      key={poster.id}
+                      className={`relative rounded-xl border p-4 shadow-sm ${poster.color}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-700">
+                          <Pin className={`h-3.5 w-3.5 ${poster.pinColor}`} />
+                          {poster.tag}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => toggleMadingLike(poster.id)}
+                          className="inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-white cursor-pointer"
+                        >
+                          <Heart
+                            className={`h-3 w-3 ${liked ? 'fill-rose-500 text-rose-500' : 'text-slate-400'}`}
+                          />
+                          {liked ? 'Disukai' : 'Suka'}
+                        </button>
+                      </div>
+                      <h3 className="text-sm font-extrabold text-slate-900">{poster.title}</h3>
+                      <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-slate-700">
+                        {poster.body}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'shelf' && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs font-bold text-teal-900">
+                Rak Buku Digital Perpustakaan — Ringkasan referensi cepat untuk penjelajah pulau.
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {SHELF_BOOKS.map((book) => (
+                  <div
+                    key={book.title}
+                    className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-1"
+                  >
+                    <div className="text-[10px] font-extrabold uppercase tracking-wide text-teal-700">
+                      {book.topic}
+                    </div>
+                    <h3 className="text-sm font-extrabold text-slate-900">{book.title}</h3>
+                    <p className="text-xs leading-relaxed text-slate-600">{book.desc}</p>
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(tab === 'homework' || tab === 'map_puzzle') && (<>
           {tab === 'map_puzzle' && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2">
               <div className="flex items-center justify-between text-xs font-extrabold text-amber-950">
@@ -267,6 +465,7 @@ export function PuzzleHomeworkModal({
               </button>
             )}
           </div>
+          </>)}
         </div>
       </div>
     </div>

@@ -15,6 +15,7 @@ import {
 } from '@babylonjs/core';
 import { animateAvatarRig, applyVehiclePose, buildAvatarRig, type AvatarRig } from './avatarBuilder';
 import { getMazeLayoutForIsland } from './mazeLayouts';
+import { buildAllNewIslandLandmarks } from './newLandmarks';
 
 export type VehicleType = 'bicycle' | 'scooter' | 'motorcycle' | 'car';
 
@@ -110,7 +111,12 @@ export interface InteractiveHotspot {
     | 'pramuka'
     | 'lighthouse'
     | 'education_office'
-    | 'study_house';
+    | 'study_house'
+    | 'playground'
+    | 'reading_corner'
+    | 'observatory'
+    | 'zoo'
+    | 'sports_hall';
   label: string;
   sublabel: string;
   position: Vector3;
@@ -11877,6 +11883,20 @@ export function buildIslandWorld(
     customAnimators,
     isEng,
   );
+  buildAllNewIslandLandmarks({
+    scene,
+    islandSlug,
+    isEng,
+    platforms,
+    hotspots,
+    shadowGenerator,
+    customAnimators,
+    placeSpot: (preferred, ext, minSD = outerMinSD - 6, maxSD = outerMaxSD) => {
+      const pos = placeOuterBuilding(preferred, ext, minSD, maxSD, 2.0);
+      existingAvoidPoints.push(pos);
+      return pos;
+    },
+  });
   // 3 Dense Shady Tree Groves with NPCs sitting, relaxing & reading books
   const grovePos1 = placeInteriorBuilding([-24, 30], EXT.grove, true, 1.4);
   const grovePos2 = placeInteriorBuilding([25, -31], EXT.grove, true, 1.4);
@@ -13674,6 +13694,11 @@ export function buildIslandWorld(
     'tall_building',
     'education_office',
     'study_house',
+    'playground',
+    'reading_corner',
+    'observatory',
+    'zoo',
+    'sports_hall',
     'lighthouse',
     'maze_start',
     'npc',
