@@ -7,6 +7,8 @@ interface QuizModalProps {
   questId: number;
   onClose: () => void;
   onProgressUpdated: (updatedUser: UserProfile) => void;
+  onWrongAnswer?: (reason?: string) => void;
+  onQuestCompletedHeart?: (hearts: number, heartGained: number) => void;
 }
 
 interface SubmitResult {
@@ -19,6 +21,8 @@ interface SubmitResult {
   unlockedBadge: string | null;
   solvedCount: number;
   totalQuestions: number;
+  hearts?: number;
+  heartGained?: number;
   user: UserProfile;
 }
 
@@ -187,7 +191,13 @@ function SvgLineChart({ labels, values, unit }: { labels: string[]; values: numb
   );
 }
 
-export function QuizModal({ questId, onClose, onProgressUpdated }: QuizModalProps) {
+export function QuizModal({
+  questId,
+  onClose,
+  onProgressUpdated,
+  onWrongAnswer,
+  onQuestCompletedHeart,
+}: QuizModalProps) {
   const [quest, setQuest] = useState<QuestInfo | null>(null);
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
   const [solvedIds, setSolvedIds] = useState<Set<number>>(new Set());
@@ -249,6 +259,11 @@ export function QuizModal({ questId, onClose, onProgressUpdated }: QuizModalProp
       setResult(res);
       if (res.isCorrect) {
         setSolvedIds((prev) => new Set(prev).add(currentQuestion.id));
+        if (res.questCompleted && typeof res.heartGained === 'number' && res.heartGained > 0) {
+          onQuestCompletedHeart?.(res.hearts ?? res.user.hearts ?? 5, res.heartGained);
+        }
+      } else {
+        onWrongAnswer?.(quest?.title || 'Kuis Misi');
       }
       onProgressUpdated(res.user);
     } catch (err: unknown) {
@@ -394,7 +409,7 @@ export function QuizModal({ questId, onClose, onProgressUpdated }: QuizModalProp
                       ) : (
                         <>
                           <XCircle className="h-5 w-5 text-red-600" />
-                          <span>Belum Tepat — Pelajari Pembahasannya</span>
+                          <span>Belum Tepat (-0,5 Hati) — Pelajari Pembahasannya</span>
                         </>
                       )}
                     </div>
@@ -417,6 +432,9 @@ export function QuizModal({ questId, onClose, onProgressUpdated }: QuizModalProp
                       <Award className="h-4 w-4 text-amber-500 shrink-0" />
                       <span>
                         Misi Selesai! ({result.solvedCount}/{result.totalQuestions} soal)
+                        {result.heartGained && result.heartGained > 0
+                          ? ` · +${result.heartGained} Hati utuh`
+                          : ''}
                         {result.unlockedBadge ? ` · Lencana terbuka: ${result.unlockedBadge}` : ''}
                       </span>
                     </div>

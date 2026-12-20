@@ -32,6 +32,7 @@ interface CivicBuildingQuizModalProps {
   station: CivicStationType;
   soundEnabled?: boolean;
   onStationSolved?: (station: CivicStationType) => void;
+  onWrongAnswer?: (reason?: string) => void;
   onClose: () => void;
   onUpdated: (user: UserProfile) => void;
 }
@@ -40,6 +41,7 @@ export function CivicBuildingQuizModal({
   station,
   soundEnabled = true,
   onStationSolved,
+  onWrongAnswer,
   onClose,
   onUpdated,
 }: CivicBuildingQuizModalProps) {
@@ -226,6 +228,8 @@ export function CivicBuildingQuizModal({
         setCorrectTotal((c) => c + 1);
         onStationSolved?.(station);
         playSuccessSound(soundEnabled);
+      } else {
+        onWrongAnswer?.(title || `Pos ${station.toUpperCase()}`);
       }
       onUpdated(res.user);
     } catch (err: unknown) {
@@ -398,7 +402,7 @@ export function CivicBuildingQuizModal({
                       )}
                       {feedback.isCorrect
                         ? 'Tepat Sekali! Penangananmu Benar.'
-                        : 'Kurang Tepat — Pelajari Penjelasannya:'}
+                        : 'Kurang Tepat (-0,5 Hati) — Pelajari Penjelasannya:'}
                     </span>
                     {feedback.isCorrect && (
                       <span className="inline-flex items-center gap-2 text-emerald-800 tabular-nums">

@@ -3,8 +3,12 @@ import {
   Award,
   BookOpen,
   CheckCircle2,
+  Crown,
   GraduationCap,
+  Image as ImageIcon,
+  Lock,
   RefreshCw,
+  Sparkles,
   Volume2,
   X,
   XCircle,
@@ -16,6 +20,10 @@ import type { UserProfile } from '../types/game';
 interface EnglishVillageModalProps {
   islandName: string;
   userGrade?: number;
+  premiumUnlocked?: boolean;
+  isAdmin?: boolean;
+  onOpenTopUp?: () => void;
+  onWrongAnswer?: (reason?: string) => void;
   onClose: () => void;
   onUpdated: (user: UserProfile) => void;
 }
@@ -358,6 +366,249 @@ const GRADE_QUESTIONS: Record<GradeLevel, EnglishQuestion[]> = {
   ],
 };
 
+type VocabCategory = 'months' | 'days' | 'colors' | 'food' | 'animals';
+
+interface PictureVocabItem {
+  id: string;
+  emoji: string;
+  swatch?: string;
+  word: string;
+  phonetic: string;
+  indonesian: string;
+  hint: string;
+  exampleEn: string;
+  exampleId: string;
+}
+
+const VOCAB_CATEGORY_META: Record<VocabCategory, { label: string; desc: string }> = {
+  months: { label: 'Bulan (12)', desc: '12 nama bulan dalam Bahasa Inggris lengkap dengan pengucapan.' },
+  days: { label: 'Hari (7)', desc: '7 nama hari dalam seminggu untuk menceritakan jadwalmu.' },
+  colors: { label: 'Warna (8)', desc: 'Kosakata warna dasar disertai contoh warna visual.' },
+  food: { label: 'Buah & Makanan', desc: 'Nama buah dan makanan sehat sehari-hari.' },
+  animals: { label: 'Hewan', desc: 'Nama hewan populer beserta contoh kalimat singkat.' },
+};
+
+const PICTURE_VOCAB: Record<VocabCategory, PictureVocabItem[]> = {
+  months: [
+    { id: 'jan', emoji: '🎆', word: 'January', phonetic: '/ˈdʒænjuəri/', indonesian: 'Januari', hint: 'Bulan ke-1 · Awal tahun', exampleEn: 'School starts again in January.', exampleId: 'Sekolah dimulai kembali pada bulan Januari.' },
+    { id: 'feb', emoji: '🌧️', word: 'February', phonetic: '/ˈfebruəri/', indonesian: 'Februari', hint: 'Bulan ke-2 · 28/29 hari', exampleEn: 'February is the shortest month.', exampleId: 'Februari adalah bulan terpendek.' },
+    { id: 'mar', emoji: '🌱', word: 'March', phonetic: '/mɑːrtʃ/', indonesian: 'Maret', hint: 'Bulan ke-3', exampleEn: 'Flowers bloom in March.', exampleId: 'Bunga-bunga bermekaran di bulan Maret.' },
+    { id: 'apr', emoji: '🌦️', word: 'April', phonetic: '/ˈeɪprəl/', indonesian: 'April', hint: 'Bulan ke-4', exampleEn: 'We celebrate Kartini Day in April.', exampleId: 'Kita memperingati Hari Kartini pada bulan April.' },
+    { id: 'may', emoji: '📚', word: 'May', phonetic: '/meɪ/', indonesian: 'Mei', hint: 'Bulan ke-5', exampleEn: 'National Education Day is in May.', exampleId: 'Hari Pendidikan Nasional jatuh di bulan Mei.' },
+    { id: 'jun', emoji: '☀️', word: 'June', phonetic: '/dʒuːn/', indonesian: 'Juni', hint: 'Bulan ke-6', exampleEn: 'The school holiday begins in June.', exampleId: 'Libur sekolah dimulai pada bulan Juni.' },
+    { id: 'jul', emoji: '🎒', word: 'July', phonetic: '/dʒuˈlaɪ/', indonesian: 'Juli', hint: 'Bulan ke-7', exampleEn: 'The new semester starts in July.', exampleId: 'Semester baru dimulai pada bulan Juli.' },
+    { id: 'aug', emoji: '🇮🇩', word: 'August', phonetic: '/ˈɔːɡəst/', indonesian: 'Agustus', hint: 'Bulan ke-8', exampleEn: 'Indonesia Independence Day is in August.', exampleId: 'Hari Kemerdekaan Indonesia ada di bulan Agustus.' },
+    { id: 'sep', emoji: '🍂', word: 'September', phonetic: '/sepˈtembər/', indonesian: 'September', hint: 'Bulan ke-9', exampleEn: 'My birthday is in September.', exampleId: 'Ulang tahunku pada bulan September.' },
+    { id: 'oct', emoji: '🤝', word: 'October', phonetic: '/ɒkˈtəʊbər/', indonesian: 'Oktober', hint: 'Bulan ke-10', exampleEn: 'Youth Pledge Day is in October.', exampleId: 'Hari Sumpah Pemuda diperingati di bulan Oktober.' },
+    { id: 'nov', emoji: '🏅', word: 'November', phonetic: '/nəʊˈvembər/', indonesian: 'November', hint: 'Bulan ke-11', exampleEn: 'Heroes Day is celebrated in November.', exampleId: 'Hari Pahlawan dirayakan pada bulan November.' },
+    { id: 'dec', emoji: '🎉', word: 'December', phonetic: '/dɪˈsembər/', indonesian: 'Desember', hint: 'Bulan ke-12 · Akhir tahun', exampleEn: 'December is the last month of the year.', exampleId: 'Desember adalah bulan terakhir dalam setahun.' },
+  ],
+  days: [
+    { id: 'mon', emoji: '🌅', word: 'Monday', phonetic: '/ˈmʌndeɪ/', indonesian: 'Senin', hint: 'Hari ke-1', exampleEn: 'We have a flag ceremony on Monday.', exampleId: 'Kami melaksanakan upacara bendera pada hari Senin.' },
+    { id: 'tue', emoji: '📖', word: 'Tuesday', phonetic: '/ˈtjuːzdeɪ/', indonesian: 'Selasa', hint: 'Hari ke-2', exampleEn: 'English class is on Tuesday.', exampleId: 'Pelajaran Bahasa Inggris ada pada hari Selasa.' },
+    { id: 'wed', emoji: '🔬', word: 'Wednesday', phonetic: '/ˈwenzdeɪ/', indonesian: 'Rabu', hint: 'Hari ke-3', exampleEn: 'We visit the science lab on Wednesday.', exampleId: 'Kami mengunjungi lab sains pada hari Rabu.' },
+    { id: 'thu', emoji: '🎨', word: 'Thursday', phonetic: '/ˈθɜːrzdeɪ/', indonesian: 'Kamis', hint: 'Hari ke-4', exampleEn: 'Art club meets every Thursday.', exampleId: 'Ekskul seni bertemu setiap hari Kamis.' },
+    { id: 'fri', emoji: '⚽', word: 'Friday', phonetic: '/ˈfraɪdeɪ/', indonesian: 'Jumat', hint: 'Hari ke-5', exampleEn: 'We exercise together on Friday morning.', exampleId: 'Kami berolahraga bersama pada Jumat pagi.' },
+    { id: 'sat', emoji: '⛺', word: 'Saturday', phonetic: '/ˈsætərdeɪ/', indonesian: 'Sabtu', hint: 'Hari ke-6', exampleEn: 'Scouts practice on Saturday afternoon.', exampleId: 'Pramuka berlatih pada Sabtu sore.' },
+    { id: 'sun', emoji: '👨‍👩‍👧‍👦', word: 'Sunday', phonetic: '/ˈsʌndeɪ/', indonesian: 'Minggu', hint: 'Hari ke-7 · Akhir pekan', exampleEn: 'I relax with my family on Sunday.', exampleId: 'Saya bersantai bersama keluarga di hari Minggu.' },
+  ],
+  colors: [
+    { id: 'red', emoji: '🔴', swatch: '#EF4444', word: 'Red', phonetic: '/red/', indonesian: 'Merah', hint: 'Warna bendera atas', exampleEn: 'She wears a red ribbon.', exampleId: 'Dia memakai pita berwarna merah.' },
+    { id: 'blue', emoji: '🔵', swatch: '#2563EB', word: 'Blue', phonetic: '/bluː/', indonesian: 'Biru', hint: 'Warna langit & laut', exampleEn: 'The ocean looks bright blue today.', exampleId: 'Laut terlihat biru cerah hari ini.' },
+    { id: 'yellow', emoji: '🟡', swatch: '#EAB308', word: 'Yellow', phonetic: '/ˈjeləʊ/', indonesian: 'Kuning', hint: 'Warna matahari', exampleEn: 'Bananas are yellow when ripe.', exampleId: 'Pisang berwarna kuning saat matang.' },
+    { id: 'green', emoji: '🟢', swatch: '#16A34A', word: 'Green', phonetic: '/ɡriːn/', indonesian: 'Hijau', hint: 'Warna dedaunan', exampleEn: 'The island trees are lush green.', exampleId: 'Pepohonan pulau berwarna hijau subur.' },
+    { id: 'orange', emoji: '🟠', swatch: '#F97316', word: 'Orange', phonetic: '/ˈɒrɪndʒ/', indonesian: 'Oranye / Jingga', hint: 'Warna senja', exampleEn: 'The sunset sky turns orange.', exampleId: 'Langit senja berubah menjadi jingga.' },
+    { id: 'purple', emoji: '🟣', swatch: '#9333EA', word: 'Purple', phonetic: '/ˈpɜːrpəl/', indonesian: 'Ungu', hint: 'Campuran merah & biru', exampleEn: 'He bought a purple notebook.', exampleId: 'Dia membeli buku catatan berwarna ungu.' },
+    { id: 'black', emoji: '⚫', swatch: '#0F172A', word: 'Black', phonetic: '/blæk/', indonesian: 'Hitam', hint: 'Warna gelap pekat', exampleEn: 'Wear black shoes to school.', exampleId: 'Pakai sepatu hitam ke sekolah.' },
+    { id: 'white', emoji: '⚪', swatch: '#FFFFFF', word: 'White', phonetic: '/waɪt/', indonesian: 'Putih', hint: 'Warna awan bersih', exampleEn: 'Clouds are soft and white.', exampleId: 'Awan tampak lembut dan putih.' },
+  ],
+  food: [
+    { id: 'apple', emoji: '🍎', word: 'Apple', phonetic: '/ˈæpəl/', indonesian: 'Apel', hint: 'Buah segar renyah', exampleEn: 'An apple a day is healthy.', exampleId: 'Satu buah apel sehari menyehatkan.' },
+    { id: 'banana', emoji: '🍌', word: 'Banana', phonetic: '/bəˈnɑːnə/', indonesian: 'Pisang', hint: 'Buah kaya energi', exampleEn: 'I eat a banana before sports.', exampleId: 'Saya makan pisang sebelum olahraga.' },
+    { id: 'orange_f', emoji: '🍊', word: 'Orange', phonetic: '/ˈɒrɪndʒ/', indonesian: 'Jeruk', hint: 'Kaya vitamin C', exampleEn: 'This sweet orange is delicious.', exampleId: 'Jeruk manis ini lezat sekali.' },
+    { id: 'watermelon', emoji: '🍉', word: 'Watermelon', phonetic: '/ˈwɔːtərmelən/', indonesian: 'Semangka', hint: 'Buah berair segar', exampleEn: 'Watermelon keeps us refreshed.', exampleId: 'Semangka membuat tubuh terasa segar.' },
+    { id: 'rice', emoji: '🍚', word: 'Rice', phonetic: '/raɪs/', indonesian: 'Nasi', hint: 'Makanan pokok', exampleEn: 'We eat warm rice for lunch.', exampleId: 'Kami makan nasi hangat saat makan siang.' },
+    { id: 'bread', emoji: '🍞', word: 'Bread', phonetic: '/bred/', indonesian: 'Roti', hint: 'Sarapan praktis', exampleEn: 'She toasted two slices of bread.', exampleId: 'Dia memanggang dua lembar roti.' },
+    { id: 'milk', emoji: '🥛', word: 'Milk', phonetic: '/mɪlk/', indonesian: 'Susu', hint: 'Minuman berkalsium', exampleEn: 'Drink a glass of milk in the morning.', exampleId: 'Minumlah segelas susu di pagi hari.' },
+    { id: 'egg', emoji: '🥚', word: 'Egg', phonetic: '/eɡ/', indonesian: 'Telur', hint: 'Sumber protein', exampleEn: 'A boiled egg gives great protein.', exampleId: 'Telur rebus memberi protein yang baik.' },
+  ],
+  animals: [
+    { id: 'cat', emoji: '🐱', word: 'Cat', phonetic: '/kæt/', indonesian: 'Kucing', hint: 'Hewan peliharaan', exampleEn: 'The cute cat sleeps on the sofa.', exampleId: 'Kucing lucu itu tidur di sofa.' },
+    { id: 'dog', emoji: '🐶', word: 'Dog', phonetic: '/dɒɡ/', indonesian: 'Anjing', hint: 'Hewan setia', exampleEn: 'The dog runs in the park.', exampleId: 'Anjing itu berlari di taman.' },
+    { id: 'bird', emoji: '🐦', word: 'Bird', phonetic: '/bɜːrd/', indonesian: 'Burung', hint: 'Hewan bersayap', exampleEn: 'A little bird sings in the tree.', exampleId: 'Seekor burung kecil bernyanyi di pohon.' },
+    { id: 'fish', emoji: '🐟', word: 'Fish', phonetic: '/fɪʃ/', indonesian: 'Ikan', hint: 'Hidup di air', exampleEn: 'Colorful fish swim near the pier.', exampleId: 'Ikan warna-warni berenang dekat dermaga.' },
+    { id: 'elephant', emoji: '🐘', word: 'Elephant', phonetic: '/ˈelɪfənt/', indonesian: 'Gajah', hint: 'Berbelalai panjang', exampleEn: 'The elephant is very strong.', exampleId: 'Gajah itu sangat kuat.' },
+    { id: 'lion', emoji: '🦁', word: 'Lion', phonetic: '/ˈlaɪən/', indonesian: 'Singa', hint: 'Raja hutan', exampleEn: 'The lion roars loudly.', exampleId: 'Singa itu mengaum dengan keras.' },
+    { id: 'butterfly', emoji: '🦋', word: 'Butterfly', phonetic: '/ˈbʌtərflaɪ/', indonesian: 'Kupu-kupu', hint: 'Serangga bersayap indah', exampleEn: 'A blue butterfly landed on the leaf.', exampleId: 'Seekor kupu-kupu biru hinggap di daun.' },
+    { id: 'rabbit', emoji: '🐰', word: 'Rabbit', phonetic: '/ˈræbɪt/', indonesian: 'Kelinci', hint: 'Bertelinga panjang', exampleEn: 'The rabbit loves fresh carrots.', exampleId: 'Kelinci suka wortel segar.' },
+  ],
+};
+
+interface BonusQuestion {
+  topic: string;
+  promptEn: string;
+  hintId: string;
+  options: string[];
+  correctIndex: number;
+  explanationId: string;
+}
+
+const BONUS_LESSON_INTRO: Record<GradeLevel, { title: string; points: string[] }> = {
+  7: {
+    title: 'Bonus Kelas 7: Months, Days, Time & Daily Routines',
+    points: [
+      'Gunakan "in" untuk nama bulan (in August, in January).',
+      'Gunakan "on" untuk nama hari (on Monday, on Friday).',
+      'Gunakan "at" untuk jam tepat (at 7 o’clock).',
+    ],
+  },
+  8: {
+    title: 'Bonus Kelas 8: Recount, Superlatives & Future Plans',
+    points: [
+      'Superlative kata pendek memakai "the + -est" (the tallest, the fastest).',
+      'Rencana masa depan memakai "will + V1" atau "be going to + V1".',
+      'Cerita lampau (Recount) memakai Verb 2 (went, saw, visited).',
+    ],
+  },
+  9: {
+    title: 'Bonus Kelas 9: Narrative, Passive Voice & Conditional Type 1',
+    points: [
+      'Conditional Type 1: If + Present Simple, will + V1.',
+      'Passive lampau: was/were + Verb 3 (was built, were planted).',
+      'Connector sebab-akibat: because (+ kalimat), because of (+ frasa benda).',
+    ],
+  },
+};
+
+const BONUS_QUESTIONS: Record<GradeLevel, BonusQuestion[]> = {
+  7: [
+    {
+      topic: 'Preposisi Bulan (in / on / at)',
+      promptEn: 'Indonesia celebrates Independence Day ___ August.',
+      hintId: 'Untuk nama bulan saja, gunakan "in".',
+      options: ['in', 'on', 'at'],
+      correctIndex: 0,
+      explanationId: 'Nama bulan tanpa tanggal selalu diawali preposisi "in" (in August).',
+    },
+    {
+      topic: 'Preposisi Hari (in / on / at)',
+      promptEn: 'We have a flag ceremony ___ Monday morning.',
+      hintId: 'Untuk nama hari, gunakan "on".',
+      options: ['at', 'on', 'in'],
+      correctIndex: 1,
+      explanationId: 'Hari selalu berpasangan dengan "on" (on Monday morning).',
+    },
+    {
+      topic: 'Urutan Bulan',
+      promptEn: 'Which month comes right after September?',
+      hintId: 'Bulan ke-10 dalam kalender Masehi.',
+      options: ['August', 'October', 'December'],
+      correctIndex: 1,
+      explanationId: 'Setelah September (bulan 9) adalah October (bulan 10).',
+    },
+    {
+      topic: 'Preposisi Waktu',
+      promptEn: 'The English Village opens ___ 8 o’clock every day.',
+      hintId: 'Untuk jam spesifik, gunakan "at".',
+      options: ['on', 'in', 'at'],
+      correctIndex: 2,
+      explanationId: 'Waktu jam tepat selalu menggunakan "at" (at 8 o’clock).',
+    },
+    {
+      topic: 'Kosakata Warna & Benda',
+      promptEn: 'Leaves on a healthy tree are usually ___.',
+      hintId: 'Bahasa Inggris dari warna hijau.',
+      options: ['green', 'purple', 'black'],
+      correctIndex: 0,
+      explanationId: '"Green" berarti hijau.',
+    },
+  ],
+  8: [
+    {
+      topic: 'Superlative Degree',
+      promptEn: 'February is the ___ month of the year.',
+      hintId: 'Paling pendek di antara semua bulan.',
+      options: ['shorter', 'shortest', 'short'],
+      correctIndex: 1,
+      explanationId: 'Superlative memakai "the + kata sifat + -est" yaitu "the shortest".',
+    },
+    {
+      topic: 'Future Tense (will)',
+      promptEn: 'Tomorrow, our class will ___ the Science Island.',
+      hintId: 'Setelah kata "will", gunakan Verb 1.',
+      options: ['visit', 'visited', 'visiting'],
+      correctIndex: 0,
+      explanationId: 'Setelah modal "will", kata kerja selalu berbentuk dasar (Verb 1): "visit".',
+    },
+    {
+      topic: 'Recount Text (Verb 2)',
+      promptEn: 'Last Sunday, Dina ___ to the library to borrow a dictionary.',
+      hintId: 'Bentuk lampau (Verb 2) dari kata "go".',
+      options: ['goes', 'went', 'gone'],
+      correctIndex: 1,
+      explanationId: 'Penanda waktu lampau "Last Sunday" memakai Verb 2 dari go yaitu "went".',
+    },
+    {
+      topic: 'Be Going To',
+      promptEn: 'They ___ going to plant mangrove trees next week.',
+      hintId: 'Subjek "They" berpasangan dengan to be jamak.',
+      options: ['is', 'am', 'are'],
+      correctIndex: 2,
+      explanationId: 'Subjek jamak "They" berpasangan dengan "are going to".',
+    },
+    {
+      topic: 'Perbandingan Buah & Makanan',
+      promptEn: 'A watermelon is much ___ than a small apple.',
+      hintId: 'Semangka lebih besar daripada apel kecil.',
+      options: ['bigger', 'biggest', 'big'],
+      correctIndex: 0,
+      explanationId: 'Membandingkan dua benda memakai bentuk comparative "bigger than".',
+    },
+  ],
+  9: [
+    {
+      topic: 'Conditional Type 1',
+      promptEn: 'If you study consistently, you ___ pass the exam easily.',
+      hintId: 'Hasil yang mungkin terjadi di masa depan.',
+      options: ['will', 'would', 'were'],
+      correctIndex: 0,
+      explanationId: 'Pola Conditional Type 1 adalah If + V1, subjek + will + V1.',
+    },
+    {
+      topic: 'Past Passive Voice',
+      promptEn: 'This island bridge ___ built two years ago.',
+      hintId: 'Subjek tunggal "bridge" + penanda lampau "two years ago".',
+      options: ['is', 'was', 'were'],
+      correctIndex: 1,
+      explanationId: 'Pasif lampau untuk subjek tunggal memakai "was + Verb 3" (was built).',
+    },
+    {
+      topic: 'Connector Sebab-Akibat',
+      promptEn: 'The outdoor quiz was postponed ___ the heavy rain.',
+      hintId: '"the heavy rain" adalah frasa kata benda (noun phrase).',
+      options: ['because', 'because of', 'although'],
+      correctIndex: 1,
+      explanationId: 'Di depan frasa benda ("the heavy rain"), gunakan "because of".',
+    },
+    {
+      topic: 'Present Passive (Plural)',
+      promptEn: 'Ten new English words ___ learned by the students every day.',
+      hintId: 'Subjek jamak "Ten new English words".',
+      options: ['are', 'is', 'was'],
+      correctIndex: 0,
+      explanationId: 'Kalimat pasif jamak di masa kini memakai "are + Verb 3" (are learned).',
+    },
+    {
+      topic: 'Narrative Conjunction',
+      promptEn: '___ she checked the compass, she immediately found the right exit.',
+      hintId: 'Menunjukkan urutan kejadian: "setelah".',
+      options: ['After', 'Unless', 'During'],
+      correctIndex: 0,
+      explanationId: '"After" berarti setelah dan diikuti klausa lengkap (S + V).',
+    },
+  ],
+};
+
 function speakEnglish(text: string) {
   try {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -537,12 +788,27 @@ function ObjectIllustration({ objectKey, size = 'lg' }: { objectKey: ObjectKey; 
 export function EnglishVillageModal({
   islandName,
   userGrade = 7,
+  premiumUnlocked = false,
+  isAdmin = false,
+  onOpenTopUp,
+  onWrongAnswer,
   onClose,
   onUpdated,
 }: EnglishVillageModalProps) {
   const initialGrade: GradeLevel = userGrade === 8 ? 8 : userGrade === 9 ? 9 : 7;
   const [grade, setGrade] = useState<GradeLevel>(initialGrade);
-  const [mode, setMode] = useState<'OBJECTS' | 'QUIZ' | 'SUMMARY'>('OBJECTS');
+  const [mode, setMode] = useState<'OBJECTS' | 'VOCAB' | 'QUIZ' | 'BONUS' | 'SUMMARY'>('OBJECTS');
+  const [vocabCat, setVocabCat] = useState<VocabCategory>('months');
+  const [vocabQuizActive, setVocabQuizActive] = useState(false);
+  const [vocabQuizItems, setVocabQuizItems] = useState<
+    Array<{ item: PictureVocabItem; options: string[]; correctIndex: number }>
+  >([]);
+  const [vocabQuizIdx, setVocabQuizIdx] = useState(0);
+  const [vocabQuizChoice, setVocabQuizChoice] = useState<number | null>(null);
+  const [vocabQuizScore, setVocabQuizScore] = useState(0);
+  const [bonusQuizActive, setBonusQuizActive] = useState(false);
+  const [summaryLabel, setSummaryLabel] = useState<string>('Tantangan 5 Soal');
+
   const [qIndex, setQIndex] = useState(0);
   const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
   const [score, setScore] = useState(0);
@@ -552,6 +818,8 @@ export function EnglishVillageModal({
     coinsAwarded: number;
     heartBonus: number;
   } | null>(null);
+
+  const isBonusUnlocked = Boolean(premiumUnlocked || isAdmin);
 
   useEffect(() => {
     return () => {
@@ -570,8 +838,21 @@ export function EnglishVillageModal({
     });
   }, []);
 
+  const buildShuffledBonus = useCallback((g: GradeLevel) => {
+    return BONUS_QUESTIONS[g].map((q) => {
+      const s = shuffleOptionsRandom(q.options, q.correctIndex);
+      return { ...q, options: s.options, correctIndex: s.correctIndex };
+    });
+  }, []);
+
   const [questions, setQuestions] = useState<EnglishQuestion[]>(() =>
     GRADE_QUESTIONS[initialGrade].map((q) => {
+      const s = shuffleOptionsRandom(q.options, q.correctIndex);
+      return { ...q, options: s.options, correctIndex: s.correctIndex };
+    }),
+  );
+  const [bonusQuestions, setBonusQuestions] = useState<BonusQuestion[]>(() =>
+    BONUS_QUESTIONS[initialGrade].map((q) => {
       const s = shuffleOptionsRandom(q.options, q.correctIndex);
       return { ...q, options: s.options, correctIndex: s.correctIndex };
     }),
@@ -579,10 +860,12 @@ export function EnglishVillageModal({
 
   const objects = GRADE_OBJECTS[grade];
   const activeQuestion = questions[qIndex];
+  const activeBonusQuestion = bonusQuestions[qIndex];
 
   const handleGradeChange = (nextGrade: GradeLevel) => {
     setGrade(nextGrade);
     setQuestions(buildShuffledQuestions(nextGrade));
+    setBonusQuestions(buildShuffledBonus(nextGrade));
     setQIndex(0);
     setSelectedChoice(null);
     setScore(0);
@@ -596,7 +879,40 @@ export function EnglishVillageModal({
     setSelectedChoice(null);
     setScore(0);
     setReward(null);
+    setBonusQuizActive(false);
+    setSummaryLabel(`Tantangan 5 Soal Kelas ${grade}`);
     setMode('QUIZ');
+  };
+
+  const startBonusQuiz = () => {
+    setBonusQuestions(buildShuffledBonus(grade));
+    setQIndex(0);
+    setSelectedChoice(null);
+    setScore(0);
+    setReward(null);
+    setBonusQuizActive(true);
+    setSummaryLabel(`Level Bonus Kelas ${grade}`);
+    setMode('BONUS');
+  };
+
+  const startVocabQuiz = (cat: VocabCategory) => {
+    const pool = [...PICTURE_VOCAB[cat]];
+    const picked = pool.sort(() => Math.random() - 0.5).slice(0, Math.min(5, pool.length));
+    const built = picked.map((item) => {
+      const distractors = pool
+        .filter((x) => x.id !== item.id)
+        .sort(() => Math.random() - 0.5)
+        .slice(0, 2)
+        .map((x) => x.word);
+      const opts = [item.word, ...distractors];
+      const sh = shuffleOptionsRandom(opts, 0);
+      return { item, options: sh.options, correctIndex: sh.correctIndex };
+    });
+    setVocabQuizItems(built);
+    setVocabQuizIdx(0);
+    setVocabQuizChoice(null);
+    setVocabQuizScore(0);
+    setVocabQuizActive(true);
   };
 
   const submitQuizSummary = useCallback(
@@ -633,12 +949,46 @@ export function EnglishVillageModal({
     setSelectedChoice(optIdx);
     if (optIdx === activeQuestion.correctIndex) {
       setScore((s) => s + 1);
+    } else {
+      onWrongAnswer?.('Kampung Inggris');
+    }
+  };
+
+  const handlePickBonusOption = (optIdx: number) => {
+    if (selectedChoice !== null || !activeBonusQuestion) return;
+    setSelectedChoice(optIdx);
+    if (optIdx === activeBonusQuestion.correctIndex) {
+      setScore((s) => s + 1);
+    } else {
+      onWrongAnswer?.(`Level Bonus Kelas ${grade}`);
+    }
+  };
+
+  const handlePickVocabOption = (optIdx: number) => {
+    if (vocabQuizChoice !== null) return;
+    const cur = vocabQuizItems[vocabQuizIdx];
+    if (!cur) return;
+    setVocabQuizChoice(optIdx);
+    if (optIdx === cur.correctIndex) {
+      setVocabQuizScore((s) => s + 1);
+    } else {
+      onWrongAnswer?.('Tebak Kosakata Bergambar');
     }
   };
 
   const handleNextQuestion = () => {
     const nextIdx = qIndex + 1;
     if (nextIdx >= questions.length) {
+      submitQuizSummary(score);
+    } else {
+      setQIndex(nextIdx);
+      setSelectedChoice(null);
+    }
+  };
+
+  const handleNextBonusQuestion = () => {
+    const nextIdx = qIndex + 1;
+    if (nextIdx >= bonusQuestions.length) {
       submitQuizSummary(score);
     } else {
       setQIndex(nextIdx);
@@ -689,7 +1039,7 @@ export function EnglishVillageModal({
             ))}
           </div>
 
-          <div className="flex items-center gap-1 rounded-lg bg-slate-200/80 p-1">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/80 p-1">
             <button
               type="button"
               onClick={() => setMode('OBJECTS')}
@@ -704,14 +1054,50 @@ export function EnglishVillageModal({
             </button>
             <button
               type="button"
+              onClick={() => {
+                setVocabQuizActive(false);
+                setMode('VOCAB');
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                mode === 'VOCAB'
+                  ? 'bg-white text-emerald-800 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ImageIcon className="h-3.5 w-3.5" />
+              <span>Kosakata Bergambar</span>
+            </button>
+            <button
+              type="button"
               onClick={startQuiz}
               className={`rounded-md px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                mode === 'QUIZ' || mode === 'SUMMARY'
+                mode === 'QUIZ' || (mode === 'SUMMARY' && !bonusQuizActive)
                   ? 'bg-indigo-700 text-white shadow-sm'
                   : 'text-slate-700 hover:text-slate-900'
               }`}
             >
               Tantangan 5 Soal
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBonusQuizActive(false);
+                setMode('BONUS');
+              }}
+              className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                mode === 'BONUS' || (mode === 'SUMMARY' && bonusQuizActive)
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  : isBonusUnlocked
+                    ? 'text-amber-800 hover:text-amber-950'
+                    : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {isBonusUnlocked ? (
+                <Crown className="h-3.5 w-3.5" />
+              ) : (
+                <Lock className="h-3.5 w-3.5" />
+              )}
+              <span>Level Bonus</span>
             </button>
           </div>
         </div>
@@ -775,6 +1161,354 @@ export function EnglishVillageModal({
                 ))}
               </div>
             </div>
+          ) : mode === 'VOCAB' ? (
+            <div className="space-y-4">
+              {/* Category Pills */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {(Object.keys(VOCAB_CATEGORY_META) as VocabCategory[]).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => {
+                        setVocabCat(cat);
+                        setVocabQuizActive(false);
+                      }}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer border transition-colors ${
+                        vocabCat === cat
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400'
+                      }`}
+                    >
+                      {VOCAB_CATEGORY_META[cat].label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    vocabQuizActive ? setVocabQuizActive(false) : startVocabQuiz(vocabCat)
+                  }
+                  className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 cursor-pointer whitespace-nowrap"
+                >
+                  {vocabQuizActive ? 'Kembali ke Kartu' : 'Tebak Gambar (5 Soal)'}
+                </button>
+              </div>
+
+              <p className="text-xs text-slate-600">{VOCAB_CATEGORY_META[vocabCat].desc}</p>
+
+              {vocabQuizActive ? (
+                vocabQuizIdx >= vocabQuizItems.length ? (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center space-y-3">
+                    <Award className="mx-auto h-10 w-10 text-amber-500" />
+                    <h4 className="text-base font-extrabold text-emerald-950">
+                      Tebak Kosakata {VOCAB_CATEGORY_META[vocabCat].label} Selesai!
+                    </h4>
+                    <p className="text-xs text-emerald-800">
+                      Skor kamu: <strong>{vocabQuizScore} / {vocabQuizItems.length}</strong> Benar
+                    </p>
+                    <div className="flex justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => startVocabQuiz(vocabCat)}
+                        className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 cursor-pointer"
+                      >
+                        Ulangi Tebak Gambar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVocabQuizActive(false)}
+                        className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Lihat Kartu Lagi
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  (() => {
+                    const cur = vocabQuizItems[vocabQuizIdx];
+                    return (
+                      <div className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50/40 p-5">
+                        <div className="flex items-center justify-between text-xs font-bold text-emerald-900">
+                          <span>Tebak Gambar · {VOCAB_CATEGORY_META[vocabCat].label}</span>
+                          <span className="tabular-nums">
+                            Soal {vocabQuizIdx + 1}/{vocabQuizItems.length} · Skor {vocabQuizScore}
+                          </span>
+                        </div>
+                        <div className="flex flex-col items-center gap-2 rounded-xl bg-white border border-slate-200 p-5 text-center">
+                          {cur.item.swatch ? (
+                            <div
+                              className="h-16 w-28 rounded-xl border-2 border-slate-300 shadow-sm"
+                              style={{ backgroundColor: cur.item.swatch }}
+                            />
+                          ) : (
+                            <span className="text-5xl leading-none">{cur.item.emoji}</span>
+                          )}
+                          <div className="text-sm font-extrabold text-slate-900 mt-1">
+                            Bahasa Indonesia: <span className="text-emerald-700">{cur.item.indonesian}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500">{cur.item.hint}</div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          {cur.options.map((opt, idx) => {
+                            const answered = vocabQuizChoice !== null;
+                            const isCorrectOpt = idx === cur.correctIndex;
+                            const isSelected = idx === vocabQuizChoice;
+                            return (
+                              <button
+                                key={opt}
+                                type="button"
+                                disabled={answered}
+                                onClick={() => handlePickVocabOption(idx)}
+                                className={`min-h-[46px] rounded-xl border px-3 py-2.5 text-sm font-extrabold cursor-pointer ${
+                                  answered
+                                    ? isCorrectOpt
+                                      ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                                      : isSelected
+                                        ? 'border-rose-500 bg-rose-50 text-rose-900'
+                                        : 'border-slate-200 bg-slate-50 text-slate-400'
+                                    : 'border-slate-300 bg-white text-slate-900 hover:border-emerald-500 hover:bg-emerald-50'
+                                }`}
+                              >
+                                {opt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {vocabQuizChoice !== null && (
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 text-xs">
+                            <div className="flex items-center gap-2 font-bold">
+                              {vocabQuizChoice === cur.correctIndex ? (
+                                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                              ) : (
+                                <XCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                              )}
+                              <span>
+                                {vocabQuizChoice === cur.correctIndex
+                                  ? `Benar! ${cur.item.word} ${cur.item.phonetic}`
+                                  : `Kurang tepat (-0,5 Hati). Jawaban: ${cur.item.word}`}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVocabQuizChoice(null);
+                                setVocabQuizIdx((i) => i + 1);
+                              }}
+                              className="rounded-lg bg-emerald-600 px-4 py-1.5 font-extrabold text-white hover:bg-emerald-700 cursor-pointer"
+                            >
+                              Lanjut →
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()
+                )
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {PICTURE_VOCAB[vocabCat].map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-3.5"
+                    >
+                      <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-slate-50 border border-slate-200">
+                        {item.swatch ? (
+                          <div
+                            className="h-10 w-10 rounded-lg border border-slate-300 shadow-inner"
+                            style={{ backgroundColor: item.swatch }}
+                          />
+                        ) : (
+                          <span className="text-3xl leading-none">{item.emoji}</span>
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-sm font-extrabold text-slate-900">{item.word}</span>
+                            <span className="ml-1.5 text-[11px] font-mono text-slate-500">
+                              {item.phonetic}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => speakEnglish(`${item.word}. ${item.exampleEn}`)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 cursor-pointer shrink-0"
+                            title="Dengarkan"
+                          >
+                            <Volume2 className="h-3 w-3" />
+                            <span>Suara</span>
+                          </button>
+                        </div>
+                        <div className="text-xs font-bold text-emerald-700">
+                          {item.indonesian} · <span className="text-slate-500 font-medium">{item.hint}</span>
+                        </div>
+                        <p className="text-xs text-slate-800 leading-snug">{item.exampleEn}</p>
+                        <p className="text-[11px] text-slate-500 leading-snug">{item.exampleId}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : mode === 'BONUS' ? (
+            !isBonusUnlocked ? (
+              <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-center space-y-4">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-400/30 text-amber-700">
+                  <Lock className="h-7 w-7" />
+                </div>
+                <div className="space-y-1.5 max-w-md mx-auto">
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    Level Bonus Bahasa Inggris Kelas {grade} Terkunci
+                  </h3>
+                  <p className="text-xs text-slate-700 leading-relaxed">
+                    Pelajaran standar (<strong>Benda &amp; Kosakata</strong>,{' '}
+                    <strong>Kosakata Bergambar</strong>, dan <strong>Tantangan 5 Soal</strong>) tetap
+                    gratis selamanya. <strong>Level Bonus sesuai kelas (Kelas 7, 8 &amp; 9)</strong>{' '}
+                    akan otomatis terbuka bersamaan setelah kamu melakukan <strong>Top Up</strong>.
+                  </p>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-white/80 p-3.5 text-left max-w-md mx-auto text-xs text-slate-700 space-y-1">
+                  <div className="font-extrabold text-amber-800 flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Isi {BONUS_LESSON_INTRO[grade].title}:</span>
+                  </div>
+                  <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
+                    {BONUS_LESSON_INTRO[grade].points.map((pt, i) => (
+                      <li key={i}>{pt}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {onOpenTopUp && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenTopUp();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer"
+                    >
+                      <Crown className="h-4 w-4" />
+                      <span>Buka via Top Up (Otomatis Aktif)</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMode('VOCAB')}
+                    className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Belajar Kosakata Bergambar
+                  </button>
+                </div>
+              </div>
+            ) : !bonusQuizActive ? (
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-amber-900 font-extrabold text-sm">
+                      <Crown className="h-5 w-5 text-amber-600" />
+                      <span>{BONUS_LESSON_INTRO[grade].title}</span>
+                    </div>
+                    <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                      TERBUKA
+                    </span>
+                  </div>
+                  <ul className="list-disc pl-5 space-y-1.5 text-xs text-slate-800">
+                    {BONUS_LESSON_INTRO[grade].points.map((pt, i) => (
+                      <li key={i}>{pt}</li>
+                    ))}
+                  </ul>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={startBonusQuiz}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-700 px-5 py-2.5 text-xs font-extrabold text-white hover:bg-indigo-800 cursor-pointer"
+                    >
+                      <Sparkles className="h-4 w-4 text-yellow-300" />
+                      <span>Mulai Tantangan Level Bonus Kelas {grade} (5 Soal)</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                  <span className="text-amber-700 font-bold">
+                    Level Bonus Kelas {grade} · {activeBonusQuestion.topic}
+                  </span>
+                  <span className="font-bold text-indigo-700 tabular-nums">
+                    Soal {qIndex + 1}/{bonusQuestions.length} · Skor {score}
+                  </span>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-5 text-center space-y-2">
+                  <p className="text-base font-extrabold text-slate-900 leading-snug">
+                    {activeBonusQuestion.promptEn}
+                  </p>
+                  <p className="text-xs text-slate-600">Petunjuk: {activeBonusQuestion.hintId}</p>
+                  <button
+                    type="button"
+                    onClick={() => speakEnglish(activeBonusQuestion.promptEn.replace('___', 'blank'))}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-50 cursor-pointer"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" />
+                    <span>Dengarkan Kalimat</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  {activeBonusQuestion.options.map((opt, idx) => {
+                    const answered = selectedChoice !== null;
+                    const isCorrectOpt = idx === activeBonusQuestion.correctIndex;
+                    const isSelected = idx === selectedChoice;
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        disabled={answered}
+                        onClick={() => handlePickBonusOption(idx)}
+                        className={`min-h-[48px] rounded-xl border px-4 py-3 text-sm font-extrabold transition-colors cursor-pointer ${
+                          answered
+                            ? isCorrectOpt
+                              ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                              : isSelected
+                                ? 'border-rose-500 bg-rose-50 text-rose-900'
+                                : 'border-slate-200 bg-slate-50 text-slate-400'
+                            : 'border-slate-300 bg-white text-slate-900 hover:border-amber-500 hover:bg-amber-50'
+                        }`}
+                      >
+                        {String.fromCharCode(65 + idx)}. {opt}
+                      </button>
+                    );
+                  })}
+                </div>
+                {selectedChoice !== null && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="flex items-start gap-2.5 text-xs">
+                      {selectedChoice === activeBonusQuestion.correctIndex ? (
+                        <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+                      ) : (
+                        <XCircle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
+                      )}
+                      <div>
+                        <div className="font-extrabold text-slate-900">
+                          {selectedChoice === activeBonusQuestion.correctIndex
+                            ? 'Tepat sekali! Excellent!'
+                            : `Belum tepat (-0,5 Hati) — Jawaban benar: "${activeBonusQuestion.options[activeBonusQuestion.correctIndex]}"`}
+                        </div>
+                        <p className="mt-0.5 text-slate-600">{activeBonusQuestion.explanationId}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleNextBonusQuestion}
+                      className="min-h-[42px] rounded-xl bg-amber-500 px-5 py-2 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {qIndex + 1 >= bonusQuestions.length ? 'Lihat Hasil & Hadiah' : 'Soal Berikutnya'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
           ) : mode === 'QUIZ' ? (
             <div className="space-y-5">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
@@ -848,7 +1582,7 @@ export function EnglishVillageModal({
                       <div className="font-extrabold text-slate-900">
                         {selectedChoice === activeQuestion.correctIndex
                           ? 'Tepat sekali! Good job!'
-                          : `Belum tepat — Jawaban benar: "${activeQuestion.options[activeQuestion.correctIndex]}"`}
+                          : `Belum tepat (-0,5 Hati) — Jawaban benar: "${activeQuestion.options[activeQuestion.correctIndex]}"`}
                       </div>
                       <p className="mt-0.5 text-slate-600">{activeQuestion.explanationId}</p>
                     </div>
@@ -870,10 +1604,10 @@ export function EnglishVillageModal({
                 <Award className="h-9 w-9 text-amber-500 shrink-0" />
                 <div>
                   <div className="text-base font-extrabold text-emerald-950">
-                    Latihan Kampung Inggris Kelas {grade} Selesai!
+                    {summaryLabel} Selesai!
                   </div>
                   <p className="mt-0.5 text-xs text-emerald-800">
-                    Skor jawaban benar: <strong className="tabular-nums">{score}/5</strong> soal dasar Bahasa Inggris &amp; Benda.
+                    Skor jawaban benar: <strong className="tabular-nums">{score}/5</strong> soal Bahasa Inggris Kelas {grade}.
                   </p>
                 </div>
               </div>
@@ -915,7 +1649,7 @@ export function EnglishVillageModal({
                 </button>
                 <button
                   type="button"
-                  onClick={startQuiz}
+                  onClick={bonusQuizActive ? startBonusQuiz : startQuiz}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />

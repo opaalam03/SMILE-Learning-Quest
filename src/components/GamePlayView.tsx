@@ -26,6 +26,7 @@ import {
   LogOut,
   MapPin,
   MoreVertical,
+  Music,
   QrCode,
   ShieldCheck,
   ShoppingBag,
@@ -49,6 +50,7 @@ import type {
   IslandRadarSnapshot,
   VehicleType,
 } from '../babylon/islandScenes';
+import { getMazeLayoutForIsland } from '../babylon/mazeLayouts';
 import { apiFetch, getActiveToken, setAuthToken } from '../lib/api';
 import {
   auth,
@@ -98,6 +100,7 @@ import {
 import { playSuccessSound } from '../utils/soundEffects';
 import { AlarmSettingsModal } from './AlarmSettingsModal';
 import { BabylonWorldCanvas } from './BabylonWorldCanvas';
+import { BackgroundMusicPanel, useBackgroundMusic } from './BackgroundMusicProvider';
 import { BoatRaceModal } from './BoatRaceModal';
 import { CivicBuildingQuizModal, type CivicStationType } from './CivicBuildingQuizModal';
 import { EnglishVillageModal } from './EnglishVillageModal';
@@ -396,7 +399,19 @@ export function GamePlayView({
     null | 'quests' | 'party' | 'leaderboard' | 'board' | 'islands' | 'minigames'
   >(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [displayHearts, setDisplayHearts] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(`smile_hearts_${user.uid || user.id}`);
+      const parsed = saved ? Number(saved) : NaN;
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    } catch {
+      // ignore
+    }
+    return user.hearts ?? 5;
+  });
   const [hudMenuOpen, setHudMenuOpen] = useState(false);
+  const [musicMenuOpen, setMusicMenuOpen] = useState(false);
+  const { isPlaying: bgmPlaying, muted: bgmMuted } = useBackgroundMusic();
   const [isCompactLandscape, setIsCompactLandscape] = useState(() => {
     if (typeof window === 'undefined') return false;
     return window.innerHeight <= 520 && window.innerWidth > window.innerHeight;
@@ -516,6 +531,30 @@ export function GamePlayView({
     }, 2000);
     return () => clearTimeout(timer);
   }, [user, serverStationsByIsland]);
+
+  // Sync precise 0.5-step hearts from backend for authenticated SQL players
+  useEffect(() => {
+    if (user.id <= 0) return;
+    let active = true;
+    apiFetch<{ hearts: number; maxHearts: number }>('/api/me/hearts/state')
+      .then((res) => {
+        if (!active) return;
+        if (typeof res?.hearts === 'number' && Number.isFinite(res.hearts)) {
+          setDisplayHearts(res.hearts);
+          try {
+            localStorage.setItem(`smile_hearts_${user.uid || user.id}`, String(res.hearts));
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => {
+        // fallback to user.hearts
+      });
+    return () => {
+      active = false;
+    };
+  }, [user.id, user.uid]);
 
   // Real-time sync for Firestore user_unlocks (unlocks OR revokes immediately across devices)
   useEffect(() => {
@@ -1827,31 +1866,157 @@ export function GamePlayView({
     [],
   );
 
-  const handleFallDamage = useCallback(
-    async (dropHeight: number) => {
+  const formatHeartsLabel = useCallback((val: number) => {
+    return Number.isInteger(val) ? String(val) : val.toFixed(1).replace('.', ',');
+  }, []);
+
+  const persistLocalHearts = useCallback(
+    (nextVal: number) => {
+      setDisplayHearts(nextVal);
       try {
-        const res = await apiFetch<{
-          hearts: number;
-          respawned: boolean;
-          user: UserProfile;
-        }>('/api/me/hearts/damage', { method: 'POST' });
-        onUserUpdated(res.user);
-        if (res.respawned) {
-          setRespawnSignal((n) => n + 1);
+        localStorage.setItem(`smile_hearts_${user.uid || user.id}`, String(nextVal));
+      } catch {
+        // ignore
+      }
+    },
+    [user.id, user.uid],
+  );
+
+  const handleHalfHeartDamage = useCallback(
+    async (reason?: string, count = 1) => {
+      const steps = Math.max(1, Math.min(5, count));
+      const maxH = user.maxHearts ?? 5;
+      const prefix = reason ? `${reason}: ` : '';
+      if (user.id <= 0) {
+        const nextVal = Math.max(0, Math.round((displayHearts - 0.5 * steps) * 2) / 2);
+        const droppedToZero = nextVal <= 0;
+        const finalVal = droppedToZero ? 0.5 : nextVal;
+        persistLocalHearts(finalVal);
+        onUserUpdated({ ...user, hearts: Math.ceil(finalVal) });
+        if (droppedToZero) {
           setShowHospitalModal(true);
           showToast(
-            'Hati sempat habis karena terjatuh! Istirahat sebentar di Rumah Sakit untuk memulihkan diri.',
+            'Hati hampir habis! Istirahat di UKS atau Rumah Sakit untuk memulihkan Hati penuh.',
+          );
+        } else if (finalVal <= 1.5) {
+          showToast(
+            `⚠️ ${prefix}Hati berkurang -${formatHeartsLabel(0.5 * steps)}! Hati tinggal ${formatHeartsLabel(finalVal)}/${maxH}, segera kunjungi UKS atau Rumah Sakit!`,
           );
         } else {
           showToast(
-            `Terjatuh dari ketinggian (${dropHeight.toFixed(1)}m): -1 Hati. Sisa ${res.hearts}/${res.user.maxHearts ?? 5} Hati!`,
+            `${prefix}Jawaban salah, hati berkurang -${formatHeartsLabel(0.5 * steps)}. Sisa ${formatHeartsLabel(finalVal)}/${maxH} Hati.`,
+          );
+        }
+        return;
+      }
+
+      try {
+        let lastRes: {
+          hearts: number;
+          maxHearts?: number;
+          droppedToZero?: boolean;
+          lowHealth?: boolean;
+          user: UserProfile;
+        } | null = null;
+        for (let i = 0; i < steps; i++) {
+          lastRes = await apiFetch<{
+            hearts: number;
+            maxHearts?: number;
+            droppedToZero?: boolean;
+            lowHealth?: boolean;
+            user: UserProfile;
+          }>('/api/me/hearts/half-damage', { method: 'POST' });
+        }
+        if (!lastRes) return;
+        const nextH = lastRes.hearts;
+        const maxHeartsNow = lastRes.maxHearts ?? lastRes.user.maxHearts ?? maxH;
+        persistLocalHearts(nextH);
+        onUserUpdated(lastRes.user);
+        if (lastRes.droppedToZero) {
+          setShowHospitalModal(true);
+          showToast(
+            'Hati hampir habis! Segera istirahat di UKS atau Rumah Sakit untuk memulihkan Hati penuh.',
+          );
+        } else if (lastRes.lowHealth || nextH <= 1.5) {
+          showToast(
+            `⚠️ ${prefix}Hati berkurang -${formatHeartsLabel(0.5 * steps)}! Hati tinggal ${formatHeartsLabel(nextH)}/${maxHeartsNow}, segera ke UKS atau Rumah Sakit!`,
+          );
+        } else {
+          showToast(
+            `${prefix}Jawaban belum tepat (-${formatHeartsLabel(0.5 * steps)} Hati). Sisa ${formatHeartsLabel(nextH)}/${maxHeartsNow} Hati.`,
           );
         }
       } catch {
         // ignore transient error
       }
     },
-    [onUserUpdated, showToast],
+    [displayHearts, formatHeartsLabel, onUserUpdated, persistLocalHearts, showToast, user],
+  );
+
+  const handleFullHealFromUks = useCallback(async () => {
+    const maxH = user.maxHearts ?? 5;
+    if (user.id <= 0) {
+      persistLocalHearts(maxH);
+      onUserUpdated({ ...user, hearts: maxH });
+      showToast(`Berkunjung ke UKS! Hati kembali penuh (${maxH}/${maxH}).`);
+      return;
+    }
+    try {
+      const res = await apiFetch<{
+        healed: boolean;
+        xpBonus: number;
+        hearts?: number;
+        user: UserProfile;
+      }>('/api/me/hearts/heal', {
+        method: 'POST',
+        body: JSON.stringify({ source: 'uks' }),
+      });
+      const nextH = typeof res.hearts === 'number' ? res.hearts : (res.user.maxHearts ?? maxH);
+      persistLocalHearts(nextH);
+      onUserUpdated(res.user);
+      showToast(
+        res.xpBonus > 0
+          ? `Berkunjung ke UKS! Hati kembali penuh (${formatHeartsLabel(nextH)}/${res.user.maxHearts ?? maxH}) +${res.xpBonus} XP Sehat!`
+          : `Berkunjung ke UKS! Hatimu sudah penuh prima (${formatHeartsLabel(nextH)}/${res.user.maxHearts ?? maxH}).`,
+      );
+    } catch {
+      persistLocalHearts(maxH);
+      showToast(`Berkunjung ke UKS! Hati kembali penuh (${maxH}/${maxH}).`);
+    }
+  }, [formatHeartsLabel, onUserUpdated, persistLocalHearts, showToast, user]);
+
+  const handleFallDamage = useCallback(
+    async (dropHeight: number) => {
+      try {
+        const res = await apiFetch<{
+          hearts: number;
+          respawned: boolean;
+          lowHealth?: boolean;
+          user: UserProfile;
+        }>('/api/me/hearts/damage', { method: 'POST' });
+        persistLocalHearts(res.hearts);
+        onUserUpdated(res.user);
+        const maxH = res.user.maxHearts ?? 5;
+        if (res.respawned) {
+          setRespawnSignal((n) => n + 1);
+          setShowHospitalModal(true);
+          showToast(
+            'Hati sempat habis karena terjatuh! Istirahat sebentar di Rumah Sakit untuk memulihkan diri.',
+          );
+        } else if (res.lowHealth || res.hearts <= 1.5) {
+          showToast(
+            `⚠️ Terjatuh (${dropHeight.toFixed(1)}m): -1 Hati! Sisa ${formatHeartsLabel(res.hearts)}/${maxH} Hati, segera kunjungi UKS/RS!`,
+          );
+        } else {
+          showToast(
+            `Terjatuh dari ketinggian (${dropHeight.toFixed(1)}m): -1 Hati. Sisa ${formatHeartsLabel(res.hearts)}/${maxH} Hati!`,
+          );
+        }
+      } catch {
+        // ignore transient error
+      }
+    },
+    [formatHeartsLabel, onUserUpdated, persistLocalHearts, showToast],
   );
 
   const handlePickup = useCallback(
@@ -2084,10 +2249,14 @@ export function GamePlayView({
           });
         return;
       }
+      if (hotspot.kind === 'uks') {
+        void handleFullHealFromUks();
+        setCivicInfoPanel('uks');
+        return;
+      }
       if (
         hotspot.kind === 'police' ||
         hotspot.kind === 'fire' ||
-        hotspot.kind === 'uks' ||
         hotspot.kind === 'pmr' ||
         hotspot.kind === 'pramuka' ||
         hotspot.kind === 'lighthouse'
@@ -2116,7 +2285,16 @@ export function GamePlayView({
         }
       }
     },
-    [quests, switchIsland, showToast, islandSlug, mazeState, onUserUpdated, loadWorldData],
+    [
+      quests,
+      switchIsland,
+      showToast,
+      islandSlug,
+      mazeState,
+      onUserUpdated,
+      loadWorldData,
+      handleFullHealFromUks,
+    ],
   );
 
   const sendEmote = (emoteId: string) => {
@@ -2235,8 +2413,10 @@ export function GamePlayView({
   );
   const clockInfo = formatClockNow(now);
   const currentScheduleSlot = getCurrentHabitScheduleSlot(now);
-  const heartsCount = user.hearts ?? 5;
+  const heartsCount = displayHearts;
   const maxHeartsCount = user.maxHearts ?? 5;
+  const isLowHearts = heartsCount <= 1.5;
+  const activeMazeLayout = getMazeLayoutForIsland(islandSlug);
   const keysCount = (user.collectedKeys || []).length;
   const periodDisplay = isEnglishIsland
     ? clockInfo.period === 'Pagi'
@@ -2380,19 +2560,29 @@ export function GamePlayView({
                   ? 'Hearts (HP) — Full hearts give +10 Healthy XP per new station! Click for Medical Clinic'
                   : 'Hati (HP) — Hati penuh memberi bonus +10 XP Sehat tiap pos baru! Klik untuk Rumah Sakit'
               }
-              className="flex items-center gap-0.5 cursor-pointer"
+              className={`flex items-center gap-0.5 cursor-pointer ${isLowHearts ? 'animate-pulse' : ''}`}
             >
               <Heart className="h-3.5 w-3.5 fill-rose-500 text-rose-500 sm:hidden" />
-              <span className="sm:hidden text-rose-300">{heartsCount}</span>
+              <span className="sm:hidden text-rose-300">{formatHeartsLabel(heartsCount)}</span>
               <span className="hidden sm:flex items-center gap-0.5">
-                {Array.from({ length: maxHeartsCount }).map((_, idx) => (
-                  <Heart
-                    key={idx}
-                    className={`h-3.5 w-3.5 ${
-                      idx < heartsCount ? 'fill-rose-500 text-rose-500' : 'text-slate-600'
-                    }`}
-                  />
-                ))}
+                {Array.from({ length: maxHeartsCount }).map((_, idx) => {
+                  const isFull = heartsCount >= idx + 1;
+                  const isHalf = !isFull && heartsCount >= idx + 0.5;
+                  return (
+                    <span key={idx} className="relative inline-flex h-3.5 w-3.5 items-center justify-center">
+                      <Heart
+                        className={`h-3.5 w-3.5 ${
+                          isFull ? 'fill-rose-500 text-rose-500' : 'text-slate-600'
+                        }`}
+                      />
+                      {isHalf && (
+                        <span className="pointer-events-none absolute inset-y-0 left-0 w-1/2 overflow-hidden">
+                          <Heart className="h-3.5 w-3.5 fill-rose-500 text-rose-500" />
+                        </span>
+                      )}
+                    </span>
+                  );
+                })}
               </span>
             </button>
             <button
@@ -2474,18 +2664,53 @@ export function GamePlayView({
 
           <button
             type="button"
+            onClick={() => {
+              setHudMenuOpen(false);
+              setMusicMenuOpen((v) => !v);
+            }}
+            aria-expanded={musicMenuOpen}
+            className={`relative flex h-9 w-9 items-center justify-center rounded-xl border shadow-lg backdrop-blur-md cursor-pointer transition-colors ${
+              musicMenuOpen
+                ? 'border-emerald-300 bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                : 'border-white/15 bg-slate-900/80 text-white hover:bg-slate-800'
+            }`}
+            title={
+              isEnglishIsland
+                ? 'Background Music (5 tracks, Volume & Mute)'
+                : 'Musik Latar (5 lagu, Volume & MUTE)'
+            }
+            aria-label={isEnglishIsland ? 'Background Music Settings' : 'Pengaturan Musik Latar'}
+          >
+            <Music
+              className={`h-4 w-4 ${
+                musicMenuOpen
+                  ? 'text-slate-950'
+                  : bgmMuted
+                    ? 'text-rose-300'
+                    : bgmPlaying
+                      ? 'text-emerald-300'
+                      : 'text-slate-300'
+              }`}
+            />
+            {bgmMuted && !musicMenuOpen && (
+              <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border border-slate-900 bg-rose-500" />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSoundEnabled((v) => !v)}
             className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-slate-900/80 text-white shadow-lg backdrop-blur-md hover:bg-slate-800 cursor-pointer"
             title={
               isEnglishIsland
                 ? soundEnabled
-                  ? 'Mute sound'
-                  : 'Unmute sound'
+                  ? 'Mute sound effects'
+                  : 'Unmute sound effects'
                 : soundEnabled
-                  ? 'Matikan suara'
-                  : 'Nyalakan suara'
+                  ? 'Matikan efek suara'
+                  : 'Nyalakan efek suara'
             }
-            aria-label={isEnglishIsland ? 'Toggle Sound' : 'Aktif/Nonaktifkan Suara'}
+            aria-label={isEnglishIsland ? 'Toggle Sound Effects' : 'Aktif/Nonaktifkan Efek Suara'}
           >
             {soundEnabled ? (
               <Volume2 className="h-4 w-4 text-emerald-300" />
@@ -2496,7 +2721,10 @@ export function GamePlayView({
 
           <button
             type="button"
-            onClick={() => setHudMenuOpen((v) => !v)}
+            onClick={() => {
+              setMusicMenuOpen(false);
+              setHudMenuOpen((v) => !v);
+            }}
             aria-expanded={hudMenuOpen}
             className={`flex min-h-[36px] items-center gap-1 rounded-xl border px-2.5 sm:px-3 py-1.5 text-xs font-extrabold shadow-lg backdrop-blur-md cursor-pointer transition-colors ${
               hudMenuOpen
@@ -2529,6 +2757,24 @@ export function GamePlayView({
           </button>
         </div>
       </div>
+
+      {/* Background Music Control Popover */}
+      {musicMenuOpen && !anyModalOpen && (
+        <>
+          <button
+            type="button"
+            aria-label={isEnglishIsland ? 'Close music panel' : 'Tutup panel musik'}
+            onClick={() => setMusicMenuOpen(false)}
+            className="fixed inset-0 z-25 bg-slate-950/25 cursor-default"
+          />
+          <div className="pointer-events-auto fixed top-13 sm:top-15 right-2 sm:right-3 w-[min(320px,calc(100vw-1rem))] z-30">
+            <BackgroundMusicPanel
+              english={isEnglishIsland}
+              onClose={() => setMusicMenuOpen(false)}
+            />
+          </div>
+        </>
+      )}
 
       {/* Expandable Floating Menu Drawer (Shown only when ⋮ Menu ▾ is clicked) */}
       {hudMenuOpen && !anyModalOpen && (
@@ -3165,29 +3411,116 @@ export function GamePlayView({
             </span>
           </div>
 
-          {mazeShowHint && (
-            <div className="rounded-xl bg-slate-950/90 p-2 text-center">
-              <svg viewBox="0 0 100 100" className="mx-auto h-28 w-28">
-                <rect x="0" y="0" width="100" height="100" fill="#064E3B" rx="6" />
-                {/* Corridor solution path hint */}
-                <polyline
-                  points="10,95 10,90 30,90 30,70 10,70 10,50 50,50 50,30 70,30 70,10 90,10 90,5"
-                  fill="none"
-                  stroke="#FACC15"
-                  strokeWidth="4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <circle cx="10" cy="94" r="4.5" fill="#22C55E" />
-                <circle cx="90" cy="6" r="4.5" fill="#FDE047" />
-              </svg>
-              <div className="mt-1 text-[10px] text-amber-200">
-                {isEnglishIsland
-                  ? 'Follow the yellow path from Green to Gold!'
-                  : 'Ikuti garis kuning dari titik Hijau ke titik Emas!'}
+          {mazeShowHint && (() => {
+            const m = activeMazeLayout;
+            const n = m.size;
+            const cell = 84 / n;
+            const off = 8;
+            const pt = (c: number, r: number) =>
+              `${(off + (c + 0.5) * cell).toFixed(1)},${(off + (r + 0.5) * cell).toFixed(1)}`;
+            const startPt = pt(m.startCol, n - 1);
+            const endPt = pt(m.endCol, 0);
+            const pathPts = [
+              `${(off + (m.startCol + 0.5) * cell).toFixed(1)},97`,
+              ...m.solutionPath.map((p) => pt(p.c, p.r)),
+              `${(off + (m.endCol + 0.5) * cell).toFixed(1)},3`,
+            ].join(' ');
+            const [sx, sy] = startPt.split(',').map(Number);
+            const [ex, ey] = endPt.split(',').map(Number);
+
+            return (
+              <div className="rounded-xl bg-slate-950/90 p-2 text-center">
+                <div className="mb-1 text-[10px] font-bold text-emerald-300">
+                  {n}×{n} · {m.difficultyLabel}
+                </div>
+                <svg viewBox="0 0 100 100" className="mx-auto h-32 w-32">
+                  <rect x="0" y="0" width="100" height="100" fill="#064E3B" rx="6" />
+                  {/* Outer border walls with start/end openings */}
+                  {Array.from({ length: n }).map((_, c) => (
+                    <g key={`tb-${c}`}>
+                      {c !== m.endCol && (
+                        <line
+                          x1={off + c * cell}
+                          y1={off}
+                          x2={off + (c + 1) * cell}
+                          y2={off}
+                          stroke="#6EE7B7"
+                          strokeWidth="1.6"
+                        />
+                      )}
+                      {c !== m.startCol && (
+                        <line
+                          x1={off + c * cell}
+                          y1={off + n * cell}
+                          x2={off + (c + 1) * cell}
+                          y2={off + n * cell}
+                          stroke="#6EE7B7"
+                          strokeWidth="1.6"
+                        />
+                      )}
+                    </g>
+                  ))}
+                  <line x1={off} y1={off} x2={off} y2={off + n * cell} stroke="#6EE7B7" strokeWidth="1.6" />
+                  <line
+                    x1={off + n * cell}
+                    y1={off}
+                    x2={off + n * cell}
+                    y2={off + n * cell}
+                    stroke="#6EE7B7"
+                    strokeWidth="1.6"
+                  />
+                  {/* Interior vertical walls */}
+                  {m.vWalls.map((row, r) =>
+                    row.map((w, c) =>
+                      w === 1 ? (
+                        <line
+                          key={`vw-${r}-${c}`}
+                          x1={off + (c + 1) * cell}
+                          y1={off + r * cell}
+                          x2={off + (c + 1) * cell}
+                          y2={off + (r + 1) * cell}
+                          stroke="#6EE7B7"
+                          strokeWidth="1.3"
+                        />
+                      ) : null,
+                    ),
+                  )}
+                  {/* Interior horizontal walls */}
+                  {m.hWalls.map((row, r) =>
+                    row.map((w, c) =>
+                      w === 1 ? (
+                        <line
+                          key={`hw-${r}-${c}`}
+                          x1={off + c * cell}
+                          y1={off + (r + 1) * cell}
+                          x2={off + (c + 1) * cell}
+                          y2={off + (r + 1) * cell}
+                          stroke="#6EE7B7"
+                          strokeWidth="1.3"
+                        />
+                      ) : null,
+                    ),
+                  )}
+                  {/* BFS solution path */}
+                  <polyline
+                    points={pathPts}
+                    fill="none"
+                    stroke="#FACC15"
+                    strokeWidth="2.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx={sx} cy={sy} r="3.4" fill="#22C55E" />
+                  <circle cx={ex} cy={ey} r="3.4" fill="#FDE047" />
+                </svg>
+                <div className="mt-1 text-[10px] text-amber-200">
+                  {isEnglishIsland
+                    ? 'Follow the yellow path from Green to Gold!'
+                    : 'Ikuti jalur kuning dari Hijau ke Emas!'}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="flex items-center gap-1.5">
             <button
@@ -3299,6 +3632,25 @@ export function GamePlayView({
         </div>
       )}
 
+      {/* Low-Heart Warning Banner */}
+      {isLowHearts && !anyModalOpen && (
+        <div className="pointer-events-auto fixed left-1/2 top-14 sm:top-16 z-30 -translate-x-1/2 flex items-center gap-2 rounded-xl border border-rose-400 bg-rose-950/92 px-3.5 py-2 text-xs text-rose-100 shadow-xl backdrop-blur-md">
+          <Heart className="h-4 w-4 fill-rose-500 text-rose-400 shrink-0 animate-pulse" />
+          <span className="font-bold">
+            Hati hampir habis ({formatHeartsLabel(heartsCount)}/{maxHeartsCount})! Kunjungi{' '}
+            <strong className="text-yellow-300">UKS</strong> atau{' '}
+            <strong className="text-yellow-300">Rumah Sakit</strong> agar penuh lagi.
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowHospitalModal(true)}
+            className="rounded-lg bg-rose-500 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-rose-400 cursor-pointer whitespace-nowrap"
+          >
+            Pulihkan
+          </button>
+        </div>
+      )}
+
       {/* Quiz Modal */}
       {activeQuestId !== null && (
         <QuizModal
@@ -3311,6 +3663,15 @@ export function GamePlayView({
             onUserUpdated(updated);
             markStationCompleted('npc');
             loadWorldData();
+          }}
+          onWrongAnswer={(reason) => {
+            void handleHalfHeartDamage(reason);
+          }}
+          onQuestCompletedHeart={(newHearts, gained) => {
+            persistLocalHearts(newHearts);
+            showToast(
+              `🎉 Misi selesai! +${gained} Hati utuh! Sisa ${formatHeartsLabel(newHearts)}/${maxHeartsCount} Hati.`,
+            );
           }}
         />
       )}
@@ -3326,6 +3687,9 @@ export function GamePlayView({
             onUserUpdated(updated);
             markStationCompleted('math');
             loadWorldData();
+          }}
+          onWrongAnswer={(wrongCount) => {
+            void handleHalfHeartDamage(`Hitung Cepat (${wrongCount} salah)`, wrongCount);
           }}
         />
       )}
@@ -3372,11 +3736,17 @@ export function GamePlayView({
       {showHospitalModal && (
         <HospitalModal
           user={user}
+          displayHearts={displayHearts}
           onClose={() => {
             setShowHospitalModal(false);
             loadWorldData();
           }}
-          onUpdated={(updated) => {
+          onUpdated={(updated, healedHearts) => {
+            if (typeof healedHearts === 'number') {
+              persistLocalHearts(healedHearts);
+            } else if (typeof updated.hearts === 'number') {
+              persistLocalHearts(updated.hearts);
+            }
             onUserUpdated(updated);
             markStationCompleted('hospital');
             loadWorldData();
@@ -3500,11 +3870,20 @@ export function GamePlayView({
         />
       )}
 
-      {/* Kampung Inggris (Kelas 7, 8 & 9 + Benda 3D) Modal */}
+      {/* Kampung Inggris (Kelas 7, 8 & 9 + Benda 3D + Kosakata Bergambar + Level Bonus) Modal */}
       {showEnglishVillageModal && (
         <EnglishVillageModal
           islandName={currentIslandName}
           userGrade={user.gradeLevel}
+          premiumUnlocked={Boolean(user.premiumUnlocked)}
+          isAdmin={user.role === 'admin'}
+          onOpenTopUp={() => {
+            setQrisTargetLabel('Top Up & Level Bonus Bahasa Inggris (Kelas 7, 8 & 9)');
+            setShowQrisModal(true);
+          }}
+          onWrongAnswer={(reason) => {
+            void handleHalfHeartDamage(reason);
+          }}
           onClose={() => {
             setShowEnglishVillageModal(false);
             loadWorldData();
@@ -3824,6 +4203,9 @@ export function GamePlayView({
           station={civicInfoPanel}
           soundEnabled={soundEnabled}
           onStationSolved={(st) => markStationCompleted(st, false)}
+          onWrongAnswer={(reason) => {
+            void handleHalfHeartDamage(reason);
+          }}
           onClose={() => {
             setCivicInfoPanel(null);
             loadWorldData();

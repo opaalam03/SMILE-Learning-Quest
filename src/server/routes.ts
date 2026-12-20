@@ -1766,16 +1766,85 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
     }
   });
 
-  // Hearts / Health system: fall damage & Rumah Sakit medical recovery
+  // Hearts / Health system: fall damage, half-heart quiz penalty & UKS/Rumah Sakit recovery
+  const readPreciseHearts = async (userId: number, fallbackHearts: number, maxH: number) => {
+    const key = `hearts_precise:${userId}`;
+    const rows = await db.select().from(gameConfig).where(eq(gameConfig.key, key)).limit(1);
+    const val = (rows[0]?.value as { hearts?: number } | undefined)?.hearts;
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return Math.max(0, Math.min(maxH, Math.round(val * 2) / 2));
+    }
+    return Math.max(0, Math.min(maxH, fallbackHearts));
+  };
+
+  const writePreciseHearts = async (userId: number, value: number) => {
+    const key = `hearts_precise:${userId}`;
+    const rounded = Math.round(value * 2) / 2;
+    await db
+      .insert(gameConfig)
+      .values({ key, value: { hearts: rounded }, updatedAt: new Date() })
+      .onConflictDoUpdate({
+        target: gameConfig.key,
+        set: { value: { hearts: rounded }, updatedAt: new Date() },
+      });
+    return rounded;
+  };
+
+  app.get('/api/me/hearts/state', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.authUser!;
+      const [fresh] = await db.select().from(users).where(eq(users.id, authUser.id)).limit(1);
+      const maxH = fresh?.maxHearts ?? 5;
+      const precise = await readPreciseHearts(authUser.id, fresh?.hearts ?? maxH, maxH);
+      res.json({ hearts: precise, maxHearts: maxH });
+    } catch {
+      res.status(500).json({ error: 'Gagal memuat status hati.' });
+    }
+  });
+
+  app.post('/api/me/hearts/half-damage', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.authUser!;
+      const [fresh] = await db.select().from(users).where(eq(users.id, authUser.id)).limit(1);
+      const maxH = fresh?.maxHearts ?? 5;
+      const curPrecise = await readPreciseHearts(authUser.id, fresh?.hearts ?? maxH, maxH);
+      const reduced = Math.max(0, Math.round((curPrecise - 0.5) * 2) / 2);
+      const droppedToZero = reduced <= 0;
+      const finalPrecise = droppedToZero ? 0.5 : reduced;
+      const finalInt = Math.max(1, Math.ceil(finalPrecise));
+
+      await writePreciseHearts(authUser.id, finalPrecise);
+      const [updated] = await db
+        .update(users)
+        .set({ hearts: finalInt, lastActiveAt: new Date() })
+        .where(eq(users.id, authUser.id))
+        .returning();
+
+      res.json({
+        hearts: finalPrecise,
+        maxHearts: maxH,
+        droppedToZero,
+        lowHealth: finalPrecise <= 1.5,
+        user: sanitizeUser(updated),
+      });
+    } catch (err) {
+      console.error('Half heart damage error:', err);
+      res.status(500).json({ error: 'Gagal memperbarui status hati.' });
+    }
+  });
+
   app.post('/api/me/hearts/damage', requireAuth, async (req: AuthRequest, res) => {
     try {
       const authUser = req.authUser!;
       const [fresh] = await db.select().from(users).where(eq(users.id, authUser.id)).limit(1);
-      const curHearts = fresh?.hearts ?? 5;
-      const reduced = curHearts - 1;
+      const maxH = fresh?.maxHearts ?? 5;
+      const curPrecise = await readPreciseHearts(authUser.id, fresh?.hearts ?? maxH, maxH);
+      const reduced = Math.round((curPrecise - 1) * 2) / 2;
       const respawned = reduced <= 0;
-      const finalHearts = respawned ? 1 : reduced;
+      const finalPrecise = respawned ? 1 : reduced;
+      const finalHearts = Math.max(1, Math.ceil(finalPrecise));
 
+      await writePreciseHearts(authUser.id, finalPrecise);
       const [updated] = await db
         .update(users)
         .set({ hearts: finalHearts, lastActiveAt: new Date() })
@@ -1783,8 +1852,9 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .returning();
 
       res.json({
-        hearts: finalHearts,
+        hearts: finalPrecise,
         respawned,
+        lowHealth: finalPrecise <= 1.5,
         user: sanitizeUser(updated),
       });
     } catch (err) {
@@ -1798,11 +1868,13 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const authUser = req.authUser!;
       const [fresh] = await db.select().from(users).where(eq(users.id, authUser.id)).limit(1);
       const maxH = fresh?.maxHearts ?? 5;
-      const prevH = fresh?.hearts ?? maxH;
-      const xpBonus = prevH < maxH ? 10 : 0;
+      const prevPrecise = await readPreciseHearts(authUser.id, fresh?.hearts ?? maxH, maxH);
+      const xpBonus = prevPrecise < maxH ? 10 : 0;
       const newXp = (fresh?.xp ?? 0) + xpBonus;
       const newLevel = computeLevel(newXp);
+      const source = req.body?.source === 'uks' ? 'uks' : 'hospital';
 
+      await writePreciseHearts(authUser.id, maxH);
       const [updated] = await db
         .update(users)
         .set({
@@ -1816,12 +1888,14 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
 
       res.json({
         healed: true,
+        source,
+        hearts: maxH,
         xpBonus,
         user: sanitizeUser(updated),
       });
     } catch (err) {
-      console.error('Hospital heal error:', err);
-      res.status(500).json({ error: 'Gagal memulihkan kesehatan di Rumah Sakit.' });
+      console.error('Hospital/UKS heal error:', err);
+      res.status(500).json({ error: 'Gagal memulihkan kesehatan di UKS / Rumah Sakit.' });
     }
   });
 
@@ -2547,9 +2621,15 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const nextBadges = unlockedBadge
         ? Array.from(new Set([...(freshUser?.badges || []), unlockedBadge]))
         : freshUser?.badges || [];
-      const newHearts = isQuestNowComplete
-        ? Math.min(freshUser?.maxHearts ?? 5, (freshUser?.hearts ?? 5) + 1)
-        : freshUser?.hearts ?? 5;
+      const maxH = freshUser?.maxHearts ?? 5;
+      const prevPrecise = await readPreciseHearts(authUser.id, freshUser?.hearts ?? maxH, maxH);
+      const nextPrecise = isQuestNowComplete
+        ? Math.min(maxH, Math.round((prevPrecise + 1) * 2) / 2)
+        : prevPrecise;
+      if (isQuestNowComplete) {
+        await writePreciseHearts(authUser.id, nextPrecise);
+      }
+      const newHearts = Math.max(1, Math.ceil(nextPrecise));
 
       const [updatedUser] = await db
         .update(users)
@@ -2573,6 +2653,8 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         xpAwarded: totalXpDelta,
         coinsAwarded: totalCoinsDelta,
         questCompleted: isQuestNowComplete,
+        hearts: nextPrecise,
+        heartGained: isQuestNowComplete ? Math.max(0, nextPrecise - prevPrecise) : 0,
         unlockedBadge,
         solvedCount,
         totalQuestions,

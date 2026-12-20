@@ -14,6 +14,7 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import { animateAvatarRig, applyVehiclePose, buildAvatarRig, type AvatarRig } from './avatarBuilder';
+import { getMazeLayoutForIsland } from './mazeLayouts';
 
 export type VehicleType = 'bicycle' | 'scooter' | 'motorcycle' | 'car';
 
@@ -8753,21 +8754,30 @@ function buildMazeGarden(
   shadow: ShadowGenerator,
   animatedMeshes: BuiltIslandWorld['animatedMeshes'],
 ) {
-  // Taman Labirin 5x5 sel (cellSize = 2.8m, koridor lebar 2.2m, dinding pagar tanaman tinggi 2.4m)
+  const layout = getMazeLayoutForIsland(islandSlug);
+  const { size, cellSize, wallT, wallH, startCol, endCol, vWalls, hWalls, coinCells } = layout;
   const root = new TransformNode(`maze_${islandSlug}`, scene);
   root.position = new Vector3(originX, 0, originZ);
 
-  const cellSize = 2.8;
-  const halfSpan = (5 * cellSize) / 2; // 7.0m
-  const wallT = 0.58;
-  const wallH = 2.4;
+  const halfSpan = (size * cellSize) / 2;
+  const baseSpan = size * cellSize + 1.4;
 
   const stoneMat = mat(scene, `mzFloor_${islandSlug}`, '#F1F5F9');
-  const hedgeMat = mat(scene, `mzHedge_${islandSlug}`, '#15803D');
-  const topTrimMat = mat(scene, `mzTop_${islandSlug}`, '#22C55E');
-  const flowerMat = mat(scene, `mzFl_${islandSlug}`, '#F43F5E', '#FB7185');
+  const hedgePalette =
+    size >= 7
+      ? { hedge: '#14532D', trim: '#16A34A', flower: '#E11D48', flowerEm: '#FB7185' }
+      : size === 6
+        ? { hedge: '#166534', trim: '#22C55E', flower: '#F59E0B', flowerEm: '#FBBF24' }
+        : { hedge: '#15803D', trim: '#22C55E', flower: '#F43F5E', flowerEm: '#FB7185' };
+  const hedgeMat = mat(scene, `mzHedge_${islandSlug}`, hedgePalette.hedge);
+  const topTrimMat = mat(scene, `mzTop_${islandSlug}`, hedgePalette.trim);
+  const flowerMat = mat(scene, `mzFl_${islandSlug}`, hedgePalette.flower, hedgePalette.flowerEm);
 
-  const gardenBase = MeshBuilder.CreateBox(`mzBase_${islandSlug}`, { width: 15.6, height: 0.14, depth: 15.6 }, scene);
+  const gardenBase = MeshBuilder.CreateBox(
+    `mzBase_${islandSlug}`,
+    { width: baseSpan, height: 0.14, depth: baseSpan },
+    scene,
+  );
   gardenBase.position.y = 0.03;
   gardenBase.material = stoneMat;
   gardenBase.parent = root;
@@ -8780,13 +8790,17 @@ function buildMazeGarden(
     hBox.parent = root;
     shadow.addShadowCaster(hBox);
 
-    const cap = MeshBuilder.CreateBox(`mzWC_${id}`, { width: w + 0.08, height: 0.25, depth: d + 0.08 }, scene);
-    cap.position = new Vector3(cx, wallH + 0.08, cz);
+    const cap = MeshBuilder.CreateBox(
+      `mzWC_${id}`,
+      { width: w + 0.07, height: 0.22, depth: d + 0.07 },
+      scene,
+    );
+    cap.position = new Vector3(cx, wallH + 0.06, cz);
     cap.material = topTrimMat;
     cap.parent = root;
 
-    const bud = MeshBuilder.CreateSphere(`mzFB_${id}`, { diameter: 0.34, segments: 5 }, scene);
-    bud.position = new Vector3(cx, wallH + 0.28, cz);
+    const bud = MeshBuilder.CreateSphere(`mzFB_${id}`, { diameter: 0.28, segments: 5 }, scene);
+    bud.position = new Vector3(cx, wallH + 0.24, cz);
     bud.material = flowerMat;
     bud.parent = root;
 
@@ -8801,71 +8815,62 @@ function buildMazeGarden(
     });
   };
 
-  // Dinding luar sekeliling labirin (kecuali celah Pintu AWAL di (col=0, row=4, S) & AKHIR di (col=4, row=0, N))
-  for (let c = 0; c < 5; c++) {
+  // Dinding luar sekeliling labirin (kecuali celah Pintu AWAL di (startCol, size-1, S) & AKHIR di (endCol, 0, N))
+  for (let c = 0; c < size; c++) {
     const cx = -halfSpan + (c + 0.5) * cellSize;
-    if (c !== 4) {
-      addHedgeWall(`top_${c}`, cx, -halfSpan, cellSize + wallT, wallT);
+    if (c !== endCol) {
+      addHedgeWall(`${islandSlug}_top_${c}`, cx, -halfSpan, cellSize + wallT, wallT);
     }
-    if (c !== 0) {
-      addHedgeWall(`bot_${c}`, cx, halfSpan, cellSize + wallT, wallT);
+    if (c !== startCol) {
+      addHedgeWall(`${islandSlug}_bot_${c}`, cx, halfSpan, cellSize + wallT, wallT);
     }
   }
-  for (let r = 0; r < 5; r++) {
+  for (let r = 0; r < size; r++) {
     const cz = -halfSpan + (r + 0.5) * cellSize;
-    addHedgeWall(`left_${r}`, -halfSpan, cz, wallT, cellSize + wallT);
-    addHedgeWall(`right_${r}`, halfSpan, cz, wallT, cellSize + wallT);
+    addHedgeWall(`${islandSlug}_left_${r}`, -halfSpan, cz, wallT, cellSize + wallT);
+    addHedgeWall(`${islandSlug}_right_${r}`, halfSpan, cz, wallT, cellSize + wallT);
   }
 
-  // Dinding dalam vertikal (antara (c, r) dan (c+1, r)) — 1 = dinding tertutup
-  const vWalls: number[][] = [
-    [0, 0, 1, 0], // Row 0
-    [0, 1, 0, 1], // Row 1
-    [0, 0, 1, 0], // Row 2
-    [0, 1, 0, 1], // Row 3
-    [0, 1, 0, 0], // Row 4
-  ];
-  for (let r = 0; r < 5; r++) {
+  // Dinding dalam vertikal (antara (c, r) dan (c+1, r))
+  for (let r = 0; r < size; r++) {
     const cz = -halfSpan + (r + 0.5) * cellSize;
-    for (let c = 0; c < 4; c++) {
+    for (let c = 0; c < size - 1; c++) {
       if (vWalls[r][c] === 1) {
         const wx = -halfSpan + (c + 1) * cellSize;
-        addHedgeWall(`v_${r}_${c}`, wx, cz, wallT, cellSize + wallT * 0.4);
+        addHedgeWall(`${islandSlug}_v_${r}_${c}`, wx, cz, wallT, cellSize + wallT * 0.4);
       }
     }
   }
 
-  // Dinding dalam horizontal (antara (c, r) dan (c, r+1)) — 1 = dinding tertutup
-  const hWalls: number[][] = [
-    [0, 1, 1, 0, 1], // Antara row 0 & 1
-    [1, 0, 0, 1, 0], // Antara row 1 & 2
-    [0, 1, 1, 0, 1], // Antara row 2 & 3
-    [1, 0, 0, 1, 0], // Antara row 3 & 4
-  ];
-  for (let r = 0; r < 4; r++) {
+  // Dinding dalam horizontal (antara (c, r) dan (c, r+1))
+  for (let r = 0; r < size - 1; r++) {
     const wz = -halfSpan + (r + 1) * cellSize;
-    for (let c = 0; c < 5; c++) {
+    for (let c = 0; c < size; c++) {
       if (hWalls[r][c] === 1) {
         const cx = -halfSpan + (c + 0.5) * cellSize;
-        addHedgeWall(`h_${r}_${c}`, cx, wz, cellSize + wallT * 0.4, wallT);
+        addHedgeWall(`${islandSlug}_h_${r}_${c}`, cx, wz, cellSize + wallT * 0.4, wallT);
       }
     }
   }
 
-  // Gerbang AWAL (START) di (col=0, row=4) bagian selatan
-  const startLocalX = -halfSpan + 0.5 * cellSize;
+  // Gerbang AWAL (START) di (startCol, size-1) bagian selatan
+  const startLocalX = -halfSpan + (startCol + 0.5) * cellSize;
   const startLocalZ = halfSpan + 0.4;
-  const startPad = MeshBuilder.CreateBox(`mzStartPad_${islandSlug}`, { width: 2.2, height: 0.12, depth: 1.6 }, scene);
+  const startPad = MeshBuilder.CreateBox(
+    `mzStartPad_${islandSlug}`,
+    { width: Math.min(2.2, cellSize - 0.1), height: 0.12, depth: 1.5 },
+    scene,
+  );
   startPad.position = new Vector3(startLocalX, 0.08, startLocalZ);
   startPad.material = mat(scene, `mzStartPadM_${islandSlug}`, '#10B981', '#059669');
   startPad.parent = root;
 
   const startArch = MeshBuilder.CreateTorus(
     `mzStartArch_${islandSlug}`,
-    { diameter: 2.4, thickness: 0.22, tessellation: 16 },
+    { diameter: Math.min(2.3, cellSize), thickness: 0.2, tessellation: 16 },
     scene,
   );
-  startArch.position = new Vector3(startLocalX, 1.35, startLocalZ);
+  startArch.position = new Vector3(startLocalX, 1.3, startLocalZ);
   startArch.material = mat(scene, `mzStartArchM_${islandSlug}`, '#22C55E', '#10B981');
   startArch.parent = root;
 
@@ -8873,42 +8878,48 @@ function buildMazeGarden(
   const startSign = makeSignPlane(
     scene,
     `mzStartSign_${islandSlug}`,
-    isEng ? 'MAZE ENTRANCE · START' : 'AWAL LABIRIN · START',
+    isEng ? 'MAZE START' : `LABIRIN ${size}×${size} · AWAL`,
     '#065F46',
     '#FEF08A',
     3.6,
     0.75,
   );
-  startSign.position = new Vector3(startLocalX, 3.3, startLocalZ);
+  startSign.position = new Vector3(startLocalX, wallH + 0.9, startLocalZ);
   startSign.parent = root;
 
   hotspots.push({
     id: `maze_start_${islandSlug}`,
     kind: 'maze_start',
-    label: isEng ? 'English Maze Start Gate' : 'Gerbang Awal Taman Labirin',
+    label: isEng
+      ? 'English Maze Start Gate'
+      : `Gerbang Awal Labirin (${layout.difficultyLabel})`,
     sublabel: isEng
-      ? 'Enter the green gate to begin the Garden Maze timer challenge!'
-      : 'Masuk untuk memulai tantangan waktu Game Labirin menuju Gerbang Akhir!',
+      ? `Enter the green gate to begin the ${size}x${size} Garden Maze challenge!`
+      : `Tantangan ${size}×${size} berliku & penuh cabang buntu! Masuk untuk mulai.`,
     position: new Vector3(originX + startLocalX, 0, originZ + startLocalZ),
-    radius: 2.1,
+    radius: 2.0,
     autoOpenOnEnter: true,
     mesh: startArch,
   });
 
-  // Gerbang AKHIR (FINISH) di (col=4, row=0) bagian utara
-  const endLocalX = -halfSpan + 4.5 * cellSize;
+  // Gerbang AKHIR (FINISH) di (endCol, 0) bagian utara
+  const endLocalX = -halfSpan + (endCol + 0.5) * cellSize;
   const endLocalZ = -halfSpan - 0.4;
-  const endPad = MeshBuilder.CreateBox(`mzEndPad_${islandSlug}`, { width: 2.2, height: 0.12, depth: 1.6 }, scene);
+  const endPad = MeshBuilder.CreateBox(
+    `mzEndPad_${islandSlug}`,
+    { width: Math.min(2.2, cellSize - 0.1), height: 0.12, depth: 1.5 },
+    scene,
+  );
   endPad.position = new Vector3(endLocalX, 0.08, endLocalZ);
   endPad.material = mat(scene, `mzEndPadM_${islandSlug}`, '#FACC15', '#EAB308');
   endPad.parent = root;
 
   const endArch = MeshBuilder.CreateTorus(
     `mzEndArch_${islandSlug}`,
-    { diameter: 2.4, thickness: 0.24, tessellation: 16 },
+    { diameter: Math.min(2.3, cellSize), thickness: 0.22, tessellation: 16 },
     scene,
   );
-  endArch.position = new Vector3(endLocalX, 1.35, endLocalZ);
+  endArch.position = new Vector3(endLocalX, 1.3, endLocalZ);
   endArch.material = mat(scene, `mzEndArchM_${islandSlug}`, '#FACC15', '#F59E0B');
   endArch.parent = root;
 
@@ -8921,7 +8932,7 @@ function buildMazeGarden(
     3.8,
     0.78,
   );
-  endSign.position = new Vector3(endLocalX, 3.3, endLocalZ);
+  endSign.position = new Vector3(endLocalX, wallH + 0.9, endLocalZ);
   endSign.parent = root;
 
   hotspots.push({
@@ -8932,23 +8943,18 @@ function buildMazeGarden(
       ? 'Maze cleared! Claim bonus XP, Coins & Heart recovery.'
       : 'Selamat keluar dari labirin! Klaim bonus XP, Koin, dan pemulihan Hati.',
     position: new Vector3(originX + endLocalX, 0, originZ + endLocalZ),
-    radius: 2.2,
+    radius: 2.1,
     autoOpenOnEnter: true,
     mesh: endArch,
   });
 
-  // 3 Koin Khusus di Jalur Cabang Labirin: sel (4,3), (4,1), dan (2,0)
-  const mazeCoinCells: [number, number][] = [
-    [4, 3],
-    [4, 1],
-    [2, 0],
-  ];
-  mazeCoinCells.forEach(([mc, mr], idx) => {
+  // 3 Koin Khusus di cabang buntu / jalur tersembunyi labirin
+  coinCells.forEach(([mc, mr], idx) => {
     const cx = originX - halfSpan + (mc + 0.5) * cellSize;
     const cz = originZ - halfSpan + (mr + 0.5) * cellSize;
     const coin = MeshBuilder.CreateCylinder(
       `mzCoin_${islandSlug}_${idx}`,
-      { diameter: 0.88, height: 0.2, tessellation: 14 },
+      { diameter: 0.82, height: 0.2, tessellation: 14 },
       scene,
     );
     coin.rotation.x = Math.PI / 2;
@@ -8962,7 +8968,7 @@ function buildMazeGarden(
       label: isEng ? `Maze Coin #${idx + 1}` : `Koin Labirin #${idx + 1}`,
       sublabel: isEng ? 'Touch to collect bonus maze coin!' : 'Sentuh untuk mengambil koin bonus labirin!',
       position: new Vector3(cx, 0.95, cz),
-      radius: 1.7,
+      radius: 1.5,
       itemId: `maze_coin_${islandSlug}_${idx + 1}`,
       mesh: coin,
     });

@@ -5,17 +5,28 @@ import type { UserProfile } from '../types/game';
 
 interface HospitalModalProps {
   user: UserProfile;
+  displayHearts?: number;
   onClose: () => void;
-  onUpdated: (user: UserProfile) => void;
+  onUpdated: (user: UserProfile, healedHearts?: number) => void;
   onOpenQuiz?: () => void;
 }
 
-export function HospitalModal({ user, onClose, onUpdated, onOpenQuiz }: HospitalModalProps) {
+function formatHeartsValue(val: number): string {
+  return Number.isInteger(val) ? String(val) : val.toFixed(1).replace('.', ',');
+}
+
+export function HospitalModal({
+  user,
+  displayHearts,
+  onClose,
+  onUpdated,
+  onOpenQuiz,
+}: HospitalModalProps) {
   const [healing, setHealing] = useState(false);
   const [healedMessage, setHealedMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const hearts = user.hearts ?? 5;
+  const hearts = typeof displayHearts === 'number' ? displayHearts : (user.hearts ?? 5);
   const maxHearts = user.maxHearts ?? 5;
 
   const handleHeal = async () => {
@@ -25,15 +36,18 @@ export function HospitalModal({ user, onClose, onUpdated, onOpenQuiz }: Hospital
       const res = await apiFetch<{
         healed: boolean;
         xpBonus: number;
+        hearts?: number;
         user: UserProfile;
       }>('/api/me/hearts/heal', {
         method: 'POST',
+        body: JSON.stringify({ source: 'hospital' }),
       });
-      onUpdated(res.user);
+      const nextHearts = typeof res.hearts === 'number' ? res.hearts : (res.user.hearts ?? maxHearts);
+      onUpdated(res.user, nextHearts);
       setHealedMessage(
         res.xpBonus > 0
-          ? `Kesehatan pulih penuh (${res.user.hearts}/${res.user.maxHearts} Hati)! Kamu juga mendapat +${res.xpBonus} XP hidup sehat.`
-          : `Kondisi fisikmu sudah prima (${res.user.hearts}/${res.user.maxHearts} Hati)! Terus jaga kebugaran dan hindari jatuh dari ketinggian.`,
+          ? `Kesehatan pulih penuh (${formatHeartsValue(nextHearts)}/${res.user.maxHearts ?? maxHearts} Hati)! Kamu juga mendapat +${res.xpBonus} XP hidup sehat.`
+          : `Kondisi fisikmu sudah prima (${formatHeartsValue(nextHearts)}/${res.user.maxHearts ?? maxHearts} Hati)! Terus jaga kebugaran dan jawab soal dengan teliti.`,
       );
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Gagal menghubungi layanan Pos Medis.');
@@ -70,27 +84,35 @@ export function HospitalModal({ user, onClose, onUpdated, onOpenQuiz }: Hospital
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-rose-900">Status Nyawa (Hati) Saat Ini</span>
               <span className="text-sm font-extrabold text-rose-700 tabular-nums">
-                {hearts} / {maxHearts} Hati
+                {formatHeartsValue(hearts)} / {maxHearts} Hati
               </span>
             </div>
             <div className="mt-3 flex items-center gap-2">
               {Array.from({ length: maxHearts }).map((_, idx) => {
-                const filled = idx < hearts;
+                const isFull = hearts >= idx + 1;
+                const isHalf = !isFull && hearts >= idx + 0.5;
                 return (
-                  <Heart
-                    key={idx}
-                    className={`h-7 w-7 transition-transform ${
-                      filled ? 'fill-rose-600 text-rose-600 scale-100' : 'text-rose-200 scale-90'
-                    }`}
-                  />
+                  <span key={idx} className="relative inline-flex h-7 w-7 items-center justify-center">
+                    <Heart
+                      className={`h-7 w-7 transition-transform ${
+                        isFull ? 'fill-rose-600 text-rose-600 scale-100' : 'text-rose-200 scale-95'
+                      }`}
+                    />
+                    {isHalf && (
+                      <span className="pointer-events-none absolute inset-y-0 left-0 w-1/2 overflow-hidden">
+                        <Heart className="h-7 w-7 fill-rose-600 text-rose-600 scale-95" />
+                      </span>
+                    )}
+                  </span>
                 );
               })}
             </div>
             <p className="mt-2.5 text-xs text-rose-800 leading-relaxed">
-              Pertahankan <strong>Hati penuh ({maxHearts}/{maxHearts})</strong> untuk mendapat{' '}
-              <strong>bonus +10 XP Sehat</strong> setiap kali menyelesaikan pos tantangan baru!
-              Jatuh dari ketinggian mengurangi 1 Hati; jika habis, kamu otomatis diajak istirahat
-              ke Rumah Sakit ini untuk memulihkan diri.
+              <strong>Aturan Hati:</strong> Jawaban salah mengurangi <strong>-0,5 Hati</strong>, jatuh
+              dari ketinggian mengurangi <strong>-1 Hati</strong>, setiap misi selesai menambah{' '}
+              <strong>+1 Hati utuh</strong>, dan berkunjung ke <strong>UKS</strong> atau{' '}
+              <strong>Rumah Sakit</strong> mengisi penuh Hati ({maxHearts}/{maxHearts}). Pertahankan
+              Hati penuh untuk bonus <strong>+10 XP Sehat</strong> di setiap pos baru!
             </p>
           </div>
 

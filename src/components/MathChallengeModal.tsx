@@ -6,6 +6,7 @@ import type { UserProfile } from '../types/game';
 interface MathChallengeModalProps {
   onClose: () => void;
   onUpdated: (user: UserProfile) => void;
+  onWrongAnswer?: (wrongCount: number) => void;
 }
 
 interface MathPromptItem {
@@ -30,7 +31,11 @@ interface MathSubmitResult {
   user: UserProfile;
 }
 
-export function MathChallengeModal({ onClose, onUpdated }: MathChallengeModalProps) {
+export function MathChallengeModal({
+  onClose,
+  onUpdated,
+  onWrongAnswer,
+}: MathChallengeModalProps) {
   const [challengeId, setChallengeId] = useState<string>('');
   const [questions, setQuestions] = useState<MathPromptItem[]>([]);
   const [answers, setAnswers] = useState<string[]>(['', '', '', '', '']);
@@ -96,6 +101,10 @@ export function MathChallengeModal({ onClose, onUpdated }: MathChallengeModalPro
       });
       setResult(res);
       onUpdated(res.user);
+      const wrongCount = Math.max(0, res.total - res.correctCount);
+      if (wrongCount > 0) {
+        onWrongAnswer?.(wrongCount);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Gagal memeriksa jawaban.');
     } finally {

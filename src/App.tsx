@@ -1,8 +1,12 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { signOut } from 'firebase/auth';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthScreen } from './components/AuthScreen';
 import { AvatarCreator } from './components/AvatarCreator';
+import {
+  BackgroundMusicFloatingControl,
+  BackgroundMusicProvider,
+} from './components/BackgroundMusicProvider';
 import { GamePlayView } from './components/GamePlayView';
 import { LandingPage } from './components/LandingPage';
 import { TeacherDashboard } from './components/TeacherDashboard';
@@ -61,21 +65,18 @@ export default function App() {
     setScreen('landing');
   };
 
+  let activeContent: ReactNode;
   if (screen === 'landing') {
-    return <LandingPage onStartLogin={() => setScreen('auth')} />;
-  }
-
-  if (screen === 'auth' || !user) {
-    return (
+    activeContent = <LandingPage onStartLogin={() => setScreen('auth')} />;
+  } else if (screen === 'auth' || !user) {
+    activeContent = (
       <AuthScreen
         onBack={() => setScreen('landing')}
         onAuthenticated={handleAuthenticated}
       />
     );
-  }
-
-  if (screen === 'avatar') {
-    return (
+  } else if (screen === 'avatar') {
+    activeContent = (
       <AvatarCreator
         user={user}
         onSaved={(updated) => {
@@ -86,38 +87,41 @@ export default function App() {
         onCancel={user.avatarConfig ? () => setScreen('play') : undefined}
       />
     );
-  }
-
-  if (screen === 'teacher_dashboard' && (user.role === 'teacher' || user.role === 'admin')) {
-    return (
+  } else if (screen === 'teacher_dashboard' && (user.role === 'teacher' || user.role === 'admin')) {
+    activeContent = (
       <TeacherDashboard
         user={user}
         onBackToGame={() => setScreen('play')}
       />
     );
-  }
-
-  if (screen === 'admin_dashboard' && user.role === 'admin') {
-    return (
+  } else if (screen === 'admin_dashboard' && user.role === 'admin') {
+    activeContent = (
       <AdminDashboard
         user={user}
         onBackToGame={() => setScreen('play')}
       />
     );
+  } else {
+    activeContent = (
+      <GamePlayView
+        user={user}
+        school={school}
+        onUserUpdated={(updated) => {
+          updateLocalAccountProfile(updated);
+          setUser(updated);
+        }}
+        onOpenAvatar={() => setScreen('avatar')}
+        onOpenTeacherDashboard={() => setScreen('teacher_dashboard')}
+        onOpenAdminDashboard={() => setScreen('admin_dashboard')}
+        onLogout={handleLogout}
+      />
+    );
   }
 
   return (
-    <GamePlayView
-      user={user}
-      school={school}
-      onUserUpdated={(updated) => {
-        updateLocalAccountProfile(updated);
-        setUser(updated);
-      }}
-      onOpenAvatar={() => setScreen('avatar')}
-      onOpenTeacherDashboard={() => setScreen('teacher_dashboard')}
-      onOpenAdminDashboard={() => setScreen('admin_dashboard')}
-      onLogout={handleLogout}
-    />
+    <BackgroundMusicProvider>
+      {activeContent}
+      {screen !== 'play' && <BackgroundMusicFloatingControl />}
+    </BackgroundMusicProvider>
   );
 }
