@@ -12,8 +12,7 @@ import {
   ArrowUp,
   Gamepad2,
   Hand,
-  RotateCcw,
-  RotateCw,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -103,15 +102,11 @@ export function BabylonWorldCanvas({
 }: BabylonWorldCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
-  const [touchMode, setTouchMode] = useState(false);
+  const [showActionButtons, setShowActionButtons] = useState(false);
   const [isCompactLandscape, setIsCompactLandscape] = useState(false);
   const [touchSprint, setTouchSprint] = useState(false);
-  const [activeDir, setActiveDir] = useState<{
-    up: boolean;
-    down: boolean;
-    left: boolean;
-    right: boolean;
-  }>({ up: false, down: false, left: false, right: false });
+  const [joystickKnob, setJoystickKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [joystickActive, setJoystickActive] = useState(false);
 
   // Keep dynamic player props in refs so picking up coins/keys or gaining XP NEVER rebuilds the 3D scene
   const myAvatarRef = useRef<AvatarConfig | null>(myAvatar);
@@ -180,20 +175,15 @@ export function BabylonWorldCanvas({
     >
   >(new Map());
 
-  // Touch / 4-way D-Pad & camera turn state
+  // Touch / Analog joystick state
   const dpadVecRef = useRef({ x: 0, y: 0 });
   const dpadOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const dpadPointerIdRef = useRef<number | null>(null);
+  const dpadRadiusRef = useRef<number>(36);
   const touchJumpRef = useRef(false);
   const touchInteractRef = useRef(false);
-  const camTurnRef = useRef<-1 | 0 | 1>(0);
 
   useEffect(() => {
-    const isTouchOrSmall =
-      window.matchMedia?.('(pointer: coarse)').matches ||
-      'ontouchstart' in window ||
-      window.innerWidth < 1024;
-    setTouchMode(isTouchOrSmall);
-
     const updateViewport = () => {
       setIsCompactLandscape(window.innerHeight <= 520 && window.innerWidth > window.innerHeight);
     };
@@ -247,6 +237,17 @@ export function BabylonWorldCanvas({
   useEffect(() => {
     worldRef.current?.setCompletedKinds(new Set(completedKinds));
   }, [completedKinds]);
+
+  // Reset analog stick if modal opens so player never keeps walking
+  useEffect(() => {
+    if (isModalOpen) {
+      dpadPointerIdRef.current = null;
+      dpadOriginRef.current = null;
+      dpadVecRef.current = { x: 0, y: 0 };
+      setJoystickKnob({ x: 0, y: 0 });
+      setJoystickActive(false);
+    }
+  }, [isModalOpen]);
 
   // Show incoming emotes on avatars
   useEffect(() => {
@@ -527,10 +528,6 @@ export function BabylonWorldCanvas({
       world.updateClockDisplay(new Date());
       world.updateWorldActors(dt, timeAcc);
 
-      if (camTurnRef.current !== 0 && !isModalOpenRef.current) {
-        camera.alpha += camTurnRef.current * dt * 2.1;
-      }
-
       for (const npc of world.npcRigs) {
         animateAvatarRig(npc, 'idle', dt);
       }
@@ -623,7 +620,8 @@ export function BabylonWorldCanvas({
         const worldDir = forward.scale(nz).add(right.scale(nx));
         if (worldDir.lengthSquared() > 0.001) {
           worldDir.normalize();
-          myRig.root.position.addInPlace(worldDir.scale(baseSpeed * dt));
+          const speedScale = Math.min(1, len);
+          myRig.root.position.addInPlace(worldDir.scale(baseSpeed * speedScale * dt));
           myRig.root.rotation.y = Math.atan2(worldDir.x, worldDir.z);
           if (activeVehicle) {
             animState = 'idle';
@@ -638,7 +636,6 @@ export function BabylonWorldCanvas({
           // while keeping camera steady when walking backward toward the screen
           const shouldFollowBehind =
             !isOrbiting &&
-            camTurnRef.current === 0 &&
             (nz > 0.18 || (Math.abs(nx) > 0.25 && nz >= -0.15));
           if (shouldFollowBehind) {
             const behindAlpha = Math.atan2(
@@ -954,46 +951,72 @@ export function BabylonWorldCanvas({
     };
   }, [islandSlug]);
 
-  const updateDpadFromPointer = (clientX: number, clientY: number) => {
+  const updateJoystickFromPointer = (clientX: number, clientY: number) => {
     if (!dpadOriginRef.current) return;
-    const dx = clientX - dpadOriginRef.current.x;
-    const dy = clientY - dpadOriginRef.current.y;
-    const dist = Math.hypot(dx, dy);
+    const maxR = dpadRadiusRef.current;
+    const rawDx = clientX - dpadOriginRef.current.x;
+    const rawDy = clientY - dpadOriginRef.current.y;
+    const dist = Math.hypot(rawDx, rawDy);
+    const clampedDist = Math.min(dist, maxR);
+    const angle = Math.atan2(rawDy, rawDx);
 
-    if (dist < 12) {
+    const knobX = dist > 0 ? Math.cos(angle) * clampedDist : 0;
+    const knobY = dist > 0 ? Math.sin(angle) * clampedDist : 0;
+    setJoystickKnob({ x: knobX, y: knobY });
+
+    const norm = clampedDist / maxR;
+    const deadzone = 0.12;
+    if (norm < deadzone || dist === 0) {
       dpadVecRef.current = { x: 0, y: 0 };
-      setActiveDir({ up: false, down: false, left: false, right: false });
       return;
     }
 
-    const nx = dx / dist;
-    const ny = -dy / dist;
-    dpadVecRef.current = { x: nx, y: ny };
-    setActiveDir({
-      up: ny > 0.35,
-      down: ny < -0.35,
-      left: nx < -0.35,
-      right: nx > 0.35,
-    });
+    const scaled = (norm - deadzone) / (1 - deadzone);
+    dpadVecRef.current = {
+      x: (rawDx / dist) * scaled,
+      y: (-rawDy / dist) * scaled,
+    };
   };
 
-  const handleDpadDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleJoystickDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dpadPointerIdRef.current !== null) return;
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors on unsupported devices
+    }
+    dpadPointerIdRef.current = e.pointerId;
     const rect = e.currentTarget.getBoundingClientRect();
+    dpadRadiusRef.current = Math.max(24, rect.width * 0.31);
     dpadOriginRef.current = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-    updateDpadFromPointer(e.clientX, e.clientY);
+    setJoystickActive(true);
+    updateJoystickFromPointer(e.clientX, e.clientY);
   };
 
-  const handleDpadMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dpadOriginRef.current) return;
-    updateDpadFromPointer(e.clientX, e.clientY);
+  const handleJoystickMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dpadPointerIdRef.current !== e.pointerId || !dpadOriginRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    updateJoystickFromPointer(e.clientX, e.clientY);
   };
 
-  const handleDpadEnd = () => {
+  const handleJoystickEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dpadPointerIdRef.current !== null && e.pointerId !== dpadPointerIdRef.current) return;
+    e.stopPropagation();
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+    dpadPointerIdRef.current = null;
     dpadOriginRef.current = null;
     dpadVecRef.current = { x: 0, y: 0 };
-    setActiveDir({ up: false, down: false, left: false, right: false });
+    setJoystickKnob({ x: 0, y: 0 });
+    setJoystickActive(false);
   };
 
   return (
@@ -1009,206 +1032,140 @@ export function BabylonWorldCanvas({
         </div>
       )}
 
-      {/* Touch Directional Pad Toggle Button */}
       {!isModalOpen && (
-        <div
-          className={`absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 ${
-            touchMode
-              ? 'bottom-[max(0.35rem,env(safe-area-inset-bottom))]'
-              : 'bottom-[max(0.6rem,env(safe-area-inset-bottom))]'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => setTouchMode((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/20 bg-slate-900/70 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-sm hover:bg-slate-800 cursor-pointer"
-          >
-            <Gamepad2 className="h-3.5 w-3.5 text-yellow-300" />
-            <span>
-              {islandSlug === 'english-island'
-                ? touchMode
-                  ? 'Hide Pad'
-                  : 'Touch Pad'
-                : touchMode
-                  ? 'Sembunyikan'
-                  : 'Tombol Arah HP'}
-            </span>
-          </button>
-        </div>
-      )}
-
-      {touchMode && !isModalOpen && (
         <>
-          {/* Adventure 4-Way Directional D-Pad */}
+          {/* Single Circular Virtual Analog Joystick (Always Visible) */}
           <div
-            onPointerDown={handleDpadDown}
-            onPointerMove={handleDpadMove}
-            onPointerUp={handleDpadEnd}
-            onPointerCancel={handleDpadEnd}
-            onLostPointerCapture={handleDpadEnd}
-            className={`absolute z-20 touch-none select-none border border-white/25 bg-slate-900/45 shadow-2xl backdrop-blur-md ${
+            onPointerDown={handleJoystickDown}
+            onPointerMove={handleJoystickMove}
+            onPointerUp={handleJoystickEnd}
+            onPointerCancel={handleJoystickEnd}
+            onLostPointerCapture={handleJoystickEnd}
+            className={`absolute z-20 flex items-center justify-center rounded-full touch-none select-none border border-white/30 bg-slate-900/40 shadow-2xl backdrop-blur-md cursor-grab active:cursor-grabbing ${
               isCompactLandscape
-                ? 'bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-[max(0.5rem,env(safe-area-inset-left))] h-26 w-26 rounded-2xl p-1'
-                : 'bottom-[max(1.8rem,calc(env(safe-area-inset-bottom)+1.5rem))] left-[max(0.6rem,env(safe-area-inset-left))] h-32 w-32 sm:h-40 sm:w-40 rounded-3xl p-1.5 sm:p-2'
+                ? 'bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-[max(0.5rem,env(safe-area-inset-left))] h-26 w-26'
+                : 'bottom-[max(1.8rem,calc(env(safe-area-inset-bottom)+1.5rem))] left-[max(0.75rem,env(safe-area-inset-left))] h-28 w-28 sm:h-36 sm:w-36'
             }`}
-            aria-label={islandSlug === 'english-island' ? 'Directional Pad' : 'Penunjuk Arah Maju Mundur Kiri Kanan'}
+            aria-label={islandSlug === 'english-island' ? 'Analog Joystick' : 'Analog Arah Gerak'}
           >
-            <div className="grid h-full w-full grid-cols-3 grid-rows-3 gap-1 sm:gap-1.5">
-              <div />
-              <div
-                className={`flex flex-col items-center justify-center rounded-lg sm:rounded-xl border font-extrabold transition-transform ${
-                  isCompactLandscape ? 'text-[8px]' : 'text-[9px]'
-                } ${
-                  activeDir.up
-                    ? 'scale-95 border-yellow-300 bg-yellow-400 text-slate-950 shadow'
-                    : 'border-white/20 bg-slate-800/85 text-white'
-                }`}
-              >
-                <ArrowUp className={isCompactLandscape ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
-                <span>{islandSlug === 'english-island' ? 'Fwd' : 'Maju'}</span>
-              </div>
-              <div />
+            {/* Subtle inner guide ring */}
+            <div className="pointer-events-none absolute inset-3 rounded-full border border-white/15 bg-slate-950/25" />
 
-              <div
-                className={`flex flex-col items-center justify-center rounded-lg sm:rounded-xl border font-extrabold transition-transform ${
-                  isCompactLandscape ? 'text-[8px]' : 'text-[9px]'
-                } ${
-                  activeDir.left
-                    ? 'scale-95 border-yellow-300 bg-yellow-400 text-slate-950 shadow'
-                    : 'border-white/20 bg-slate-800/85 text-white'
-                }`}
-              >
-                <ArrowLeft className={isCompactLandscape ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
-                <span>{islandSlug === 'english-island' ? 'Left' : 'Kiri'}</span>
-              </div>
-              <div className="flex items-center justify-center rounded-lg sm:rounded-xl bg-slate-950/60">
-                <div className="h-2 w-2 sm:h-2.5 sm:w-2.5 rounded-full bg-yellow-300/80" />
-              </div>
-              <div
-                className={`flex flex-col items-center justify-center rounded-lg sm:rounded-xl border font-extrabold transition-transform ${
-                  isCompactLandscape ? 'text-[8px]' : 'text-[9px]'
-                } ${
-                  activeDir.right
-                    ? 'scale-95 border-yellow-300 bg-yellow-400 text-slate-950 shadow'
-                    : 'border-white/20 bg-slate-800/85 text-white'
-                }`}
-              >
-                <ArrowRight className={isCompactLandscape ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
-                <span>{islandSlug === 'english-island' ? 'Right' : 'Kanan'}</span>
-              </div>
+            {/* Subtle 4-way directional ticks */}
+            <ArrowUp
+              className={`pointer-events-none absolute top-1.5 h-3 w-3 transition-colors ${
+                joystickKnob.y < -8 ? 'text-yellow-300' : 'text-white/45'
+              }`}
+            />
+            <ArrowDown
+              className={`pointer-events-none absolute bottom-1.5 h-3 w-3 transition-colors ${
+                joystickKnob.y > 8 ? 'text-yellow-300' : 'text-white/45'
+              }`}
+            />
+            <ArrowLeft
+              className={`pointer-events-none absolute left-1.5 h-3 w-3 transition-colors ${
+                joystickKnob.x < -8 ? 'text-yellow-300' : 'text-white/45'
+              }`}
+            />
+            <ArrowRight
+              className={`pointer-events-none absolute right-1.5 h-3 w-3 transition-colors ${
+                joystickKnob.x > 8 ? 'text-yellow-300' : 'text-white/45'
+              }`}
+            />
 
-              <div />
+            {/* Movable analog thumb knob */}
+            <div
+              className={`pointer-events-none flex items-center justify-center rounded-full border-2 ${
+                isCompactLandscape ? 'h-11 w-11' : 'h-12 w-12 sm:h-14 sm:w-14'
+              } ${
+                joystickActive
+                  ? 'transition-none border-yellow-100 bg-gradient-to-br from-yellow-300 to-amber-500 shadow-[0_0_18px_rgba(250,204,21,0.65)]'
+                  : 'transition-transform duration-150 ease-out border-white/75 bg-gradient-to-br from-white/90 to-slate-200/80 shadow-lg'
+              }`}
+              style={{
+                transform: `translate(${joystickKnob.x}px, ${joystickKnob.y}px) ${joystickActive ? 'scale(1.06)' : 'scale(1)'}`,
+              }}
+            >
               <div
-                className={`flex flex-col items-center justify-center rounded-lg sm:rounded-xl border font-extrabold transition-transform ${
-                  isCompactLandscape ? 'text-[8px]' : 'text-[9px]'
-                } ${
-                  activeDir.down
-                    ? 'scale-95 border-yellow-300 bg-yellow-400 text-slate-950 shadow'
-                    : 'border-white/20 bg-slate-800/85 text-white'
+                className={`h-3 w-3 rounded-full ${
+                  joystickActive ? 'bg-slate-900/45' : 'bg-slate-700/35'
                 }`}
-              >
-                <ArrowDown className={isCompactLandscape ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
-                <span>{islandSlug === 'english-island' ? 'Back' : 'Mundur'}</span>
-              </div>
-              <div />
+              />
             </div>
           </div>
 
-          {/* Right-side Adventure Actions: Camera Yaw, Sprint, Interact, Jump */}
+          {/* Right-side Collapsible Action Buttons: Aksi, Lari, Lompat */}
           <div
-            className={`absolute z-20 flex flex-col items-end touch-none select-none ${
+            className={`absolute z-20 flex flex-col items-end gap-2 touch-none select-none ${
               isCompactLandscape
-                ? 'bottom-[max(0.5rem,env(safe-area-inset-bottom))] right-[max(0.5rem,env(safe-area-inset-right))] gap-1.5'
-                : 'bottom-[max(1.8rem,calc(env(safe-area-inset-bottom)+1.5rem))] right-[max(0.6rem,env(safe-area-inset-right))] gap-2'
+                ? 'bottom-[max(0.5rem,env(safe-area-inset-bottom))] right-[max(0.5rem,env(safe-area-inset-right))]'
+                : 'bottom-[max(1.8rem,calc(env(safe-area-inset-bottom)+1.5rem))] right-[max(0.75rem,env(safe-area-inset-right))]'
             }`}
           >
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onPointerDown={() => {
-                  camTurnRef.current = -1;
-                }}
-                onPointerUp={() => {
-                  camTurnRef.current = 0;
-                }}
-                onPointerLeave={() => {
-                  camTurnRef.current = 0;
-                }}
-                onPointerCancel={() => {
-                  camTurnRef.current = 0;
-                }}
-                className={`flex items-center gap-1 rounded-xl border border-white/25 bg-slate-900/70 font-bold text-white backdrop-blur-md active:scale-95 cursor-pointer ${
-                  isCompactLandscape ? 'h-8 px-2 text-[10px]' : 'h-10 px-2.5 text-[11px]'
-                }`}
-                title={islandSlug === 'english-island' ? 'Rotate Camera Left' : 'Putar Kamera ke Kiri'}
-              >
-                <RotateCcw className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-sky-300" />
-                <span>{islandSlug === 'english-island' ? 'Left' : 'Kiri'}</span>
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => {
-                  camTurnRef.current = 1;
-                }}
-                onPointerUp={() => {
-                  camTurnRef.current = 0;
-                }}
-                onPointerLeave={() => {
-                  camTurnRef.current = 0;
-                }}
-                onPointerCancel={() => {
-                  camTurnRef.current = 0;
-                }}
-                className={`flex items-center gap-1 rounded-xl border border-white/25 bg-slate-900/70 font-bold text-white backdrop-blur-md active:scale-95 cursor-pointer ${
-                  isCompactLandscape ? 'h-8 px-2 text-[10px]' : 'h-10 px-2.5 text-[11px]'
-                }`}
-                title={islandSlug === 'english-island' ? 'Rotate Camera Right' : 'Putar Kamera ke Kanan'}
-              >
-                <span>{islandSlug === 'english-island' ? 'Right' : 'Kanan'}</span>
-                <RotateCw className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-sky-300" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setTouchSprint((v) => !v)}
-                className={`flex items-center gap-1 rounded-xl border font-extrabold backdrop-blur-md active:scale-95 cursor-pointer ${
-                  isCompactLandscape ? 'h-8 px-2 text-[10px]' : 'h-10 px-2.5 text-[11px]'
-                } ${
-                  touchSprint
-                    ? 'border-emerald-300 bg-emerald-500 text-slate-950'
-                    : 'border-white/25 bg-slate-900/70 text-white'
-                }`}
-              >
-                <Zap className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
-                <span>{islandSlug === 'english-island' ? 'Run' : 'Lari'}</span>
-              </button>
-            </div>
+            {showActionButtons && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    touchInteractRef.current = true;
+                  }}
+                  className={`flex flex-col items-center justify-center rounded-2xl bg-blue-600 font-extrabold text-white shadow-lg ring-2 ring-white/50 backdrop-blur-md active:scale-95 cursor-pointer ${
+                    isCompactLandscape ? 'h-12 w-12 text-[10px]' : 'h-13 w-13 sm:h-14 sm:w-14 text-[10px] sm:text-[11px]'
+                  }`}
+                >
+                  <Hand className="h-4 w-4" />
+                  <span>{islandSlug === 'english-island' ? 'Use' : 'Aksi'}</span>
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => setTouchSprint((v) => !v)}
+                  className={`flex flex-col items-center justify-center rounded-2xl font-extrabold shadow-lg ring-2 backdrop-blur-md active:scale-95 cursor-pointer ${
+                    isCompactLandscape ? 'h-12 w-12 text-[10px]' : 'h-13 w-13 sm:h-14 sm:w-14 text-[10px] sm:text-[11px]'
+                  } ${
+                    touchSprint
+                      ? 'bg-emerald-500 text-slate-950 ring-emerald-200'
+                      : 'bg-slate-900/75 text-white ring-white/35'
+                  }`}
+                >
+                  <Zap className="h-4 w-4" />
+                  <span>{islandSlug === 'english-island' ? 'Run' : 'Lari'}</span>
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    touchJumpRef.current = true;
+                  }}
+                  className={`flex flex-col items-center justify-center rounded-2xl bg-yellow-400 font-extrabold text-slate-950 shadow-lg ring-2 ring-white/60 backdrop-blur-md active:scale-95 cursor-pointer ${
+                    isCompactLandscape ? 'h-12 w-12 text-[10px]' : 'h-13 w-13 sm:h-14 sm:w-14 text-[10px] sm:text-[11px]'
+                  }`}
+                >
+                  <ArrowUp className="h-4 w-4 sm:h-5 sm:w-5" />
+                  <span>{islandSlug === 'english-island' ? 'Jump' : 'Lompat'}</span>
+                </button>
+              </div>
+            )}
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onPointerDown={() => {
-                  touchInteractRef.current = true;
-                }}
-                className={`flex flex-col items-center justify-center rounded-2xl bg-blue-600 font-extrabold text-white shadow-lg ring-2 ring-white/50 active:scale-95 cursor-pointer ${
-                  isCompactLandscape ? 'h-12 w-12 text-[10px]' : 'h-14 w-14 text-[11px]'
-                }`}
-              >
-                <Hand className="h-4 w-4" />
-                <span>{islandSlug === 'english-island' ? 'Use' : 'Aksi'}</span>
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => {
-                  touchJumpRef.current = true;
-                }}
-                className={`flex flex-col items-center justify-center rounded-2xl bg-yellow-400 font-extrabold text-slate-950 shadow-lg ring-2 ring-white/60 active:scale-95 cursor-pointer ${
-                  isCompactLandscape ? 'h-14 w-14 text-[11px]' : 'h-16 w-16 text-xs'
-                }`}
-              >
-                <ArrowUp className="h-4 w-4 sm:h-5 sm:w-5" />
-                <span>{islandSlug === 'english-island' ? 'Jump' : 'Lompat'}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setShowActionButtons((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-slate-900/75 px-3 py-1.5 text-[11px] font-bold text-white shadow-lg backdrop-blur-md hover:bg-slate-800 active:scale-95 cursor-pointer"
+            >
+              {showActionButtons ? (
+                <>
+                  <X className="h-3.5 w-3.5 text-yellow-300" />
+                  <span>{islandSlug === 'english-island' ? 'Hide' : 'Tutup'}</span>
+                </>
+              ) : (
+                <>
+                  <Gamepad2 className="h-3.5 w-3.5 text-yellow-300" />
+                  <span>{islandSlug === 'english-island' ? 'Actions' : 'Tombol Aksi'}</span>
+                </>
+              )}
+            </button>
           </div>
         </>
       )}
