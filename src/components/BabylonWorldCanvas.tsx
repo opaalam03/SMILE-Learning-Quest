@@ -918,11 +918,20 @@ export function BabylonWorldCanvas({
       scene.render();
     });
 
-    const handleResize = () => engine.resize();
+    const handleResize = () => {
+      engine.resize();
+      window.setTimeout(() => engine.resize(), 180);
+    };
     window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+    document.addEventListener('fullscreenchange', handleResize);
+    document.addEventListener('webkitfullscreenchange', handleResize);
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      document.removeEventListener('fullscreenchange', handleResize);
+      document.removeEventListener('webkitfullscreenchange', handleResize);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       canvas.removeEventListener('pointerdown', onCanvasPointerDown);
@@ -1002,11 +1011,17 @@ export function BabylonWorldCanvas({
 
       {/* Touch Directional Pad Toggle Button */}
       {!isModalOpen && (
-        <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2">
+        <div
+          className={`absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 ${
+            touchMode
+              ? 'bottom-[max(0.35rem,env(safe-area-inset-bottom))]'
+              : 'bottom-[max(0.6rem,env(safe-area-inset-bottom))]'
+          }`}
+        >
           <button
             type="button"
             onClick={() => setTouchMode((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-slate-900/75 px-2.5 py-1 text-[10px] sm:text-[11px] font-bold text-white backdrop-blur-sm hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg border border-white/20 bg-slate-900/70 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-sm hover:bg-slate-800 cursor-pointer"
           >
             <Gamepad2 className="h-3.5 w-3.5 text-yellow-300" />
             <span>
@@ -1015,7 +1030,7 @@ export function BabylonWorldCanvas({
                   ? 'Hide Pad'
                   : 'Touch Pad'
                 : touchMode
-                  ? 'Sembunyikan Arah'
+                  ? 'Sembunyikan'
                   : 'Tombol Arah HP'}
             </span>
           </button>
@@ -1031,10 +1046,10 @@ export function BabylonWorldCanvas({
             onPointerUp={handleDpadEnd}
             onPointerCancel={handleDpadEnd}
             onLostPointerCapture={handleDpadEnd}
-            className={`absolute z-20 touch-none select-none border border-white/25 bg-slate-900/50 shadow-2xl backdrop-blur-md ${
+            className={`absolute z-20 touch-none select-none border border-white/25 bg-slate-900/45 shadow-2xl backdrop-blur-md ${
               isCompactLandscape
-                ? 'bottom-2.5 left-2.5 h-28 w-28 rounded-2xl p-1.5'
-                : 'bottom-3 left-3 h-36 w-36 sm:h-40 sm:w-40 rounded-3xl p-2'
+                ? 'bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-[max(0.5rem,env(safe-area-inset-left))] h-26 w-26 rounded-2xl p-1'
+                : 'bottom-[max(1.8rem,calc(env(safe-area-inset-bottom)+1.5rem))] left-[max(0.6rem,env(safe-area-inset-left))] h-32 w-32 sm:h-40 sm:w-40 rounded-3xl p-1.5 sm:p-2'
             }`}
             aria-label={islandSlug === 'english-island' ? 'Directional Pad' : 'Penunjuk Arah Maju Mundur Kiri Kanan'}
           >
@@ -1102,7 +1117,9 @@ export function BabylonWorldCanvas({
           {/* Right-side Adventure Actions: Camera Yaw, Sprint, Interact, Jump */}
           <div
             className={`absolute z-20 flex flex-col items-end touch-none select-none ${
-              isCompactLandscape ? 'bottom-2.5 right-2.5 gap-1.5' : 'bottom-3 right-3 gap-2'
+              isCompactLandscape
+                ? 'bottom-[max(0.5rem,env(safe-area-inset-bottom))] right-[max(0.5rem,env(safe-area-inset-right))] gap-1.5'
+                : 'bottom-[max(1.8rem,calc(env(safe-area-inset-bottom)+1.5rem))] right-[max(0.6rem,env(safe-area-inset-right))] gap-2'
             }`}
           >
             <div className="flex items-center gap-1">

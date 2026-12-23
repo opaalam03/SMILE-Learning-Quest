@@ -103,7 +103,7 @@ export function IslandMinimap({
       <button
         type="button"
         onClick={() => setCollapsed(false)}
-        className="pointer-events-auto fixed top-13 sm:top-15 right-2 sm:right-3 z-20 flex items-center gap-1.5 rounded-xl border border-white/20 bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-bold text-white shadow-lg backdrop-blur-md hover:bg-slate-800 cursor-pointer"
+        className="pointer-events-auto fixed top-[max(3.15rem,calc(env(safe-area-inset-top)+2.7rem))] sm:top-15 right-[max(0.5rem,env(safe-area-inset-right))] sm:right-3 z-20 flex items-center gap-1 rounded-xl border border-white/20 bg-slate-900/80 px-2 py-1 sm:px-2.5 sm:py-1.5 text-[10px] sm:text-[11px] font-bold text-white shadow-lg backdrop-blur-md hover:bg-slate-800 cursor-pointer"
         title={isEnglishIsland ? 'Open Island Radar' : 'Klik untuk Lihat Radar Pulau'}
       >
         <Compass className="h-3.5 w-3.5 text-yellow-300" />
@@ -115,7 +115,7 @@ export function IslandMinimap({
   }
 
   return (
-    <div className="pointer-events-auto fixed top-13 sm:top-15 right-2 sm:right-3 z-20 w-[152px] sm:w-[170px] rounded-2xl border border-white/20 bg-slate-900/90 p-2 sm:p-2.5 text-white shadow-2xl backdrop-blur-md">
+    <div className="pointer-events-auto fixed top-[max(3.15rem,calc(env(safe-area-inset-top)+2.7rem))] sm:top-15 right-[max(0.5rem,env(safe-area-inset-right))] sm:right-3 z-20 w-[144px] sm:w-[170px] rounded-2xl border border-white/20 bg-slate-900/90 p-2 sm:p-2.5 text-white shadow-2xl backdrop-blur-md">
       <div className="mb-1.5 flex items-center justify-between gap-1">
         <div className="flex items-center gap-1 text-[10px] font-extrabold tracking-wide text-slate-200">
           <Compass className="h-3.5 w-3.5 text-yellow-300 shrink-0" />

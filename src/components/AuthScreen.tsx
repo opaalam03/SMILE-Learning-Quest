@@ -1,13 +1,12 @@
 import { useEffect, useState } from 'react';
 import { getRedirectResult, signInWithPopup, signInWithRedirect, type User as FirebaseUser } from 'firebase/auth';
 import { doc, getDoc, Timestamp } from 'firebase/firestore';
-import { ArrowLeft, CheckCircle2, Copy, ExternalLink, Eye, EyeOff, HelpCircle, KeyRound, Shield, UserCheck } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Eye, EyeOff, HelpCircle, Shield, UserCheck } from 'lucide-react';
 import { apiFetch, isApiUnavailableError, setAuthToken } from '../lib/api';
 import {
   auth,
   db,
   ensureAnonymousFirebaseSession,
-  FIREBASE_PROJECT_ID,
   googleAuthProvider,
 } from '../lib/firebase';
 import {
@@ -20,8 +19,6 @@ import { isRevokedLegacyTappiTimestamp, isTappiLegacyRevokedAccount } from '../l
 import type { ClassInfo, SchoolInfo, UserProfile } from '../types/game';
 
 const OWNER_ADMIN_EMAIL = 'opa.alam03@gmail.com';
-const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`;
-const FIREBASE_FIRESTORE_URL = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/firestore`;
 
 async function buildFirebaseFallbackUser(
   fbUser: FirebaseUser,
@@ -31,22 +28,11 @@ async function buildFirebaseFallbackUser(
 ): Promise<UserProfile> {
   const email = (fbUser.email || '').trim();
   const isOwnerEmail = Boolean(fbUser.emailVerified && email.toLowerCase() === OWNER_ADMIN_EMAIL);
-  let isAdmin = isOwnerEmail;
-
-  if (!isAdmin) {
-    try {
-      const adminSnap = await getDoc(doc(db, 'admins', fbUser.uid));
-      if (adminSnap.exists() && adminSnap.data()?.role === 'admin') {
-        isAdmin = true;
-      }
-    } catch {
-      // ignore if Firestore admins doc unreadable
-    }
-  }
+  const isAdmin = isOwnerEmail;
 
   if (targetRole === 'admin' && !isAdmin) {
     throw new Error(
-      `Akun Google (${email || fbUser.uid}) belum terdaftar sebagai Administrator. Gunakan akun Google pemilik (${OWNER_ADMIN_EMAIL}).`,
+      `Akses Administrator hanya untuk akun Google Master Admin (${OWNER_ADMIN_EMAIL}).`,
     );
   }
 
@@ -193,19 +179,10 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
   const [forgotRequestName, setForgotRequestName] = useState('');
   const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
 
-  const [adminStatus, setAdminStatus] = useState<{
-    hasEnvPasscode: boolean;
-    hasClaimedAdmin: boolean;
-    allowGoogleAdmin?: boolean;
-  } | null>(null);
   const [alreadyRegisteredHint, setAlreadyRegisteredHint] = useState(false);
   const [notRegisteredHint, setNotRegisteredHint] = useState(false);
-  const [showFirebaseHelp, setShowFirebaseHelp] = useState(false);
-  const [copiedDomain, setCopiedDomain] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
 
   const finishLogin = async (isNewAccount = false) => {
     const me = await apiFetch<{
@@ -284,12 +261,6 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
   };
 
   useEffect(() => {
-    apiFetch<{ hasEnvPasscode: boolean; hasClaimedAdmin: boolean; allowGoogleAdmin?: boolean }>(
-      '/api/auth/admin-status',
-    )
-      .then(setAdminStatus)
-      .catch(() => {});
-
     getRedirectResult(auth)
       .then(async (result) => {
         if (!result?.user) return;
@@ -318,9 +289,6 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
       await completeGoogleAuthWithFallback(cred.user, targetRole, displayName);
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/unauthorized-domain') {
-        setShowFirebaseHelp(true);
-      }
       if (code === 'auth/popup-blocked') {
         const inIframe = typeof window !== 'undefined' && window.self !== window.top;
         if (inIframe) {
@@ -363,9 +331,8 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
       return;
     }
 
-    const minPwdLen = role === 'admin' && needsAdminClaim ? 6 : 4;
-    if (password.length < minPwdLen) {
-      setError(`Kata sandi minimal ${minPwdLen} karakter.`);
+    if (password.length < 4) {
+      setError('Kata sandi minimal 4 karakter.');
       return;
     }
 
@@ -386,17 +353,9 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
 
     setLoading(true);
     try {
-      if (role === 'admin' && adminStatus && !adminStatus.hasEnvPasscode && !adminStatus.hasClaimedAdmin) {
-        const res = await apiFetch<{ token: string; user: UserProfile }>('/api/auth/admin-claim', {
-          method: 'POST',
-          body: JSON.stringify({
-            username: normalizedUsername || 'admin',
-            displayName: displayName.trim() || 'Administrator',
-            password,
-          }),
-        });
-        setAuthToken(res.token, 'classroom');
-        await finishLogin(false);
+      if (role === 'admin') {
+        setError('Akses Administrator hanya menggunakan akun Google Master Admin (opa.alam03@gmail.com).');
+        setLoading(false);
         return;
       }
 
@@ -412,22 +371,16 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
             password,
             securityQuestion: mode === 'register' ? securityQuestion : undefined,
             securityAnswer: mode === 'register' ? securityAnswer.trim() : undefined,
-            isRegister: role !== 'admin' && mode === 'register',
+            isRegister: mode === 'register',
           }),
         },
       );
       setAuthToken(res.token, 'classroom');
-      if (role !== 'admin') {
-        void ensureAnonymousFirebaseSession();
-      }
+      void ensureAnonymousFirebaseSession();
       await finishLogin(Boolean(res.isNewUser));
     } catch (err: unknown) {
       if (isApiUnavailableError(err)) {
-        if (role === 'admin') {
-          setError(
-            'Server database belum aktif di domain ini. Untuk masuk sebagai Administrator, klik tombol "Masuk Admin dengan Akun Google (opa.alam03@gmail.com)" di atas.',
-          );
-        } else {
+        {
           try {
             const localUser =
               mode === 'register'
@@ -607,9 +560,6 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
     }
   };
 
-  const needsAdminClaim =
-    role === 'admin' && adminStatus && !adminStatus.hasEnvPasscode && !adminStatus.hasClaimedAdmin;
-
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-10 px-4">
       <div className="mx-auto w-full max-w-xl">
@@ -706,20 +656,24 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                 </svg>
                 <span>
                   {role === 'admin'
-                    ? 'Masuk Admin dengan Akun Google (opa.alam03@gmail.com)'
+                    ? 'Masuk Master Admin dengan Google'
                     : 'Masuk / Daftar Cepat dengan Google'}
                 </span>
               </button>
 
-              <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
-                <div className="h-px flex-1 bg-slate-200" />
-                <span>
-                  {role === 'admin'
-                    ? 'atau gunakan Username & Kata Sandi Admin'
-                    : 'atau gunakan Username & Kata Sandi'}
-                </span>
-                <div className="h-px flex-1 bg-slate-200" />
-              </div>
+              {role !== 'admin' && (
+                <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
+                  <div className="h-px flex-1 bg-slate-200" />
+                  <span>atau gunakan Username &amp; Kata Sandi</span>
+                  <div className="h-px flex-1 bg-slate-200" />
+                </div>
+              )}
+
+              {role === 'admin' && error && (
+                <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                  {error}
+                </div>
+              )}
             </div>
           )}
 
@@ -996,98 +950,11 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                 </form>
               )}
             </div>
-          ) : (
-            /* Login / Register / Admin Form */
+          ) : role === 'admin' ? null : (
+            /* Login / Register Form (Khusus Akun Pemain) */
             <form onSubmit={handleClassroomSubmit} className="mt-4 space-y-4">
-              {role === 'admin' && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                      <Shield className="h-4 w-4 text-blue-700" />
-                      <span>Menu Khusus Administrator</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowFirebaseHelp((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      <span>{showFirebaseHelp ? 'Tutup Link Firebase' : 'Buka Link Firebase Console'}</span>
-                    </button>
-                  </div>
-                  <p className="leading-relaxed text-slate-600">
-                    Kelola pengaturan Top Up QRIS dalam game, persetujuan laporan transfer, reset
-                    sandi akun, dan konfigurasi pulau.
-                  </p>
-                  {showFirebaseHelp && (
-                    <div className="rounded-lg border border-blue-200 bg-white p-3 space-y-2 text-[11px]">
-                      <div className="font-bold text-slate-900">
-                        Pengaturan Domain Resmi &amp; Database Firebase ({FIREBASE_PROJECT_ID})
-                      </div>
-                      <p className="text-slate-600">
-                        Jika tombol login Google di domain deploy belum aktif, salin domain ini lalu
-                        tambahkan di <strong>Firebase Console &rarr; Authentication &rarr; Settings &rarr; Authorized domains</strong>:
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <code className="rounded bg-slate-100 px-2 py-1 font-mono-tabular text-slate-800">
-                          {currentHostname || '-'}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(currentHostname);
-                              setCopiedDomain(true);
-                              setTimeout(() => setCopiedDomain(false), 1800);
-                            } catch {
-                              // ignore
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-900 cursor-pointer"
-                        >
-                          <Copy className="h-3 w-3" />
-                          <span>{copiedDomain ? 'Tersalin!' : 'Salin Domain'}</span>
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        <a
-                          href={FIREBASE_AUTH_SETTINGS_URL}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-3 py-1.5 font-bold text-white hover:bg-blue-800"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          <span>Buka Firebase Authorized Domains</span>
-                        </a>
-                        <a
-                          href={FIREBASE_FIRESTORE_URL}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 font-bold text-slate-700 hover:bg-slate-100"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          <span>Buka Database Firestore</span>
-                        </a>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
 
-              {needsAdminClaim && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
-                  <div className="font-bold flex items-center gap-1.5">
-                    <KeyRound className="h-4 w-4" />
-                    <span>Pengaturan Administrator Pertama</span>
-                  </div>
-                  <p className="mt-1 leading-relaxed">
-                    Belum ada kata sandi administrator yang diklaim. Buat username dan kata sandi
-                    administrator pertama di bawah ini.
-                  </p>
-                </div>
-              )}
-
-              {role !== 'admin' && mode === 'register' && (
+              {mode === 'register' && (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1123,23 +990,6 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                 </div>
               )}
 
-              {needsAdminClaim && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Nama Administrator
-                  </label>
-                  <input
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Contoh: Administrator Utama"
-                    required
-                    maxLength={40}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
-                  />
-                </div>
-              )}
-
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1149,14 +999,14 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                     type="text"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder={role === 'admin' ? 'admin' : 'Contoh: arya_7'}
+                    placeholder="Contoh: arya_7"
                     required
                     minLength={3}
                     autoCapitalize="none"
                     autoCorrect="off"
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
                   />
-                  {mode === 'register' && role !== 'admin' && (
+                  {mode === 'register' && (
                     <p className="mt-1 text-[11px] text-slate-500">
                       Huruf kecil, angka, titik, atau _, min. 3 karakter.
                     </p>
@@ -1167,7 +1017,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                     <label className="block text-xs font-semibold text-slate-700">
                       Kata Sandi
                     </label>
-                    {role !== 'admin' && mode === 'login' && (
+                    {mode === 'login' && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1192,7 +1042,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                         mode === 'register' ? 'Buat kata sandi (min. 4 karakter)' : 'Kata sandi akun Anda'
                       }
                       required
-                      minLength={role === 'admin' && needsAdminClaim ? 6 : 4}
+                      minLength={4}
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-9 text-sm focus:border-blue-600 focus:outline-none"
                     />
                     <button
@@ -1207,7 +1057,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                 </div>
               </div>
 
-              {role !== 'admin' && mode === 'register' && (
+              {mode === 'register' && (
                 <>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1306,50 +1156,44 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
               >
                 {loading
                   ? 'Memproses...'
-                  : needsAdminClaim
-                    ? 'Tetapkan Kata Sandi & Masuk Admin'
-                    : role === 'admin'
-                      ? 'Masuk Dashboard Administrator'
-                      : mode === 'register'
-                        ? 'Daftar & Mulai Bermain'
-                        : 'Masuk ke Dunia SMILE LEARNING QUEST'}
+                  : mode === 'register'
+                    ? 'Daftar & Mulai Bermain'
+                    : 'Masuk ke Dunia SMILE LEARNING QUEST'}
               </button>
 
-              {role !== 'admin' && (
-                <div className="text-center text-xs text-slate-600 pt-1">
-                  {mode === 'login' ? (
-                    <>
-                      Pemain baru?{' '}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMode('register');
-                          setError(null);
-                          setNotRegisteredHint(false);
-                        }}
-                        className="font-bold text-blue-700 hover:underline cursor-pointer"
-                      >
-                        Daftar Akun Baru di sini
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      Sudah punya akun?{' '}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMode('login');
-                          setError(null);
-                          setAlreadyRegisteredHint(false);
-                        }}
-                        className="font-bold text-blue-700 hover:underline cursor-pointer"
-                      >
-                        Masuk Akun di sini
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
+              <div className="text-center text-xs text-slate-600 pt-1">
+                {mode === 'login' ? (
+                  <>
+                    Pemain baru?{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('register');
+                        setError(null);
+                        setNotRegisteredHint(false);
+                      }}
+                      className="font-bold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Daftar Akun Baru di sini
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    Sudah punya akun?{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('login');
+                        setError(null);
+                        setAlreadyRegisteredHint(false);
+                      }}
+                      className="font-bold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Masuk Akun di sini
+                    </button>
+                  </>
+                )}
+              </div>
             </form>
           )}
         </div>

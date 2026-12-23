@@ -270,181 +270,16 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
     }
   });
 
-  app.post('/api/auth/admin-claim', async (req, res) => {
-    try {
-      if (process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim()) {
-        return res.status(403).json({
-          error: 'Passcode administrator sudah diatur melalui konfigurasi server.',
-        });
-      }
-      const existingAdmins = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(and(eq(users.role, 'admin'), isNotNull(users.passwordHash)))
-        .limit(1);
-      if (existingAdmins.length > 0) {
-        return res.status(409).json({
-          error: 'Akun administrator sudah diklaim sebelumnya.',
-        });
-      }
-
-      const username = String(req.body?.username || 'admin').trim().toLowerCase();
-      const displayName = String(req.body?.displayName || 'Administrator Sekolah').trim().slice(0, 40);
-      const password = String(req.body?.password || '');
-
-      if (username.length < 3 || !/^[a-z0-9_.@-]+$/.test(username) || password.length < 6) {
-        return res.status(400).json({
-          error: 'Username minimal 3 karakter (tanpa spasi) dan kata sandi admin minimal 6 karakter.',
-        });
-      }
-
-      const conflictNonAdmin = await db
-        .select({ id: users.id, role: users.role })
-        .from(users)
-        .where(eq(users.username, username))
-        .limit(1);
-      if (conflictNonAdmin[0] && conflictNonAdmin[0].role !== 'admin') {
-        return res.status(409).json({
-          error: 'Username tersebut sudah dipakai oleh akun pemain lain.',
-        });
-      }
-
-      const defaultSchool = await db.select().from(schools).limit(1);
-      const schoolId = defaultSchool[0]?.id ?? null;
-      const passwordHash = hashPassword(password);
-
-      const inserted = await db
-        .insert(users)
-        .values({
-          uid: `admin:${username}`,
-          email: `${username}@smilelearningquest.sch.id`,
-          username,
-          passwordHash,
-          displayName,
-          role: 'admin',
-          schoolId,
-          gradeLevel: 9,
-          avatarConfig: { ...DEFAULT_AVATAR, characterName: displayName, shirtColor: '#0F172A' },
-          xp: 0,
-          coins: 100,
-          level: 1,
-        })
-        .onConflictDoUpdate({
-          target: users.uid,
-          set: {
-            username,
-            passwordHash,
-            displayName,
-            role: 'admin',
-            lastActiveAt: new Date(),
-          },
-        })
-        .returning();
-
-      const user = sanitizeUser(inserted[0]);
-      const token = signSessionToken({ id: user.id, uid: user.uid, role: user.role });
-      res.json({ token, user });
-    } catch (err) {
-      console.error('Admin claim error:', err);
-      if (isDatabaseConnectionError(err)) {
-        return res.status(503).json({ error: 'Database server belum terhubung. Gunakan koneksi Firebase atau mode lokal.' });
-      }
-      res.status(500).json({ error: 'Gagal membuat akun administrator pertama.' });
-    }
+  app.post('/api/auth/admin-claim', async (_req, res) => {
+    return res.status(403).json({
+      error: 'Akses Administrator hanya menggunakan akun Google Master Admin (opa.alam03@gmail.com).',
+    });
   });
 
-  app.post('/api/admin/set-password', requireAuth, requireRole('admin'), async (req: AuthRequest, res) => {
-    try {
-      const username = String(req.body?.username || 'admin').trim().toLowerCase();
-      const displayName = String(req.body?.displayName || req.authUser?.displayName || 'Administrator')
-        .trim()
-        .slice(0, 40);
-      const password = String(req.body?.password || '');
-
-      if (username.length < 3 || !/^[a-z0-9_.@-]+$/.test(username)) {
-        return res.status(400).json({
-          error: 'Username administrator minimal 3 karakter (huruf, angka, titik, @, atau garis bawah).',
-        });
-      }
-      if (password.length < 6) {
-        return res.status(400).json({
-          error: 'Kata sandi administrator minimal 6 karakter.',
-        });
-      }
-
-      const conflict = await db
-        .select({ id: users.id, role: users.role })
-        .from(users)
-        .where(eq(users.username, username))
-        .limit(1);
-      if (conflict[0] && conflict[0].role !== 'admin') {
-        return res.status(409).json({
-          error: 'Username tersebut sudah digunakan akun pemain lain. Pilih username admin lain.',
-        });
-      }
-
-      const passwordHash = hashPassword(password);
-      const defaultSchool = await db.select().from(schools).limit(1);
-      const schoolId = defaultSchool[0]?.id ?? null;
-
-      const existingByUsername = await db
-        .select()
-        .from(users)
-        .where(and(eq(users.username, username), eq(users.role, 'admin')))
-        .limit(1);
-
-      let updatedRow;
-      if (existingByUsername[0]) {
-        const [updated] = await db
-          .update(users)
-          .set({
-            passwordHash,
-            displayName,
-            lastActiveAt: new Date(),
-          })
-          .where(eq(users.id, existingByUsername[0].id))
-          .returning();
-        updatedRow = updated;
-      } else {
-        const [upserted] = await db
-          .insert(users)
-          .values({
-            uid: `admin:${username}`,
-            email: `${username}@smilelearningquest.sch.id`,
-            username,
-            passwordHash,
-            displayName,
-            role: 'admin',
-            schoolId,
-            gradeLevel: 9,
-            avatarConfig: { ...DEFAULT_AVATAR, characterName: displayName, shirtColor: '#0F172A' },
-            xp: 0,
-            coins: 100,
-            level: 1,
-          })
-          .onConflictDoUpdate({
-            target: users.uid,
-            set: {
-              username,
-              passwordHash,
-              displayName,
-              role: 'admin',
-              lastActiveAt: new Date(),
-            },
-          })
-          .returning();
-        updatedRow = upserted;
-      }
-
-      res.json({
-        ok: true,
-        username: updatedRow.username || username,
-        message: `Kredensial masuk Administrator (${updatedRow.username}) berhasil disimpan.`,
-      });
-    } catch (err) {
-      console.error('Set admin password error:', err);
-      res.status(500).json({ error: 'Gagal menyimpan kata sandi administrator.' });
-    }
+  app.post('/api/admin/set-password', requireAuth, requireRole('admin'), async (_req: AuthRequest, res) => {
+    return res.status(403).json({
+      error: 'Login kata sandi administrator dinonaktifkan. Hanya akun Google Master Admin (opa.alam03@gmail.com) yang diizinkan.',
+    });
   });
 
   app.post('/api/auth/classroom-login', async (req, res) => {
@@ -477,68 +312,8 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       }
 
       if (role === 'admin') {
-        const existingAdminRows = await db
-          .select()
-          .from(users)
-          .where(and(eq(users.username, username), eq(users.role, 'admin')))
-          .limit(1);
-        const existingByUid = existingAdminRows[0]
-          ? existingAdminRows
-          : await db
-              .select()
-              .from(users)
-              .where(and(eq(users.uid, `admin:${username}`), eq(users.role, 'admin')))
-              .limit(1);
-        const adminRow = existingByUid[0];
-
-        if (adminRow?.passwordHash && verifyPassword(password, adminRow.passwordHash)) {
-          const [touched] = await db
-            .update(users)
-            .set({ lastActiveAt: new Date() })
-            .where(eq(users.id, adminRow.id))
-            .returning();
-          const safe = sanitizeUser(touched || adminRow);
-          const token = signSessionToken({ id: safe.id, uid: safe.uid, role: safe.role });
-          return res.json({ token, user: safe });
-        }
-
-        const envPass = process.env.ADMIN_PASSCODE?.trim();
-        if (envPass) {
-          const a = Buffer.from(password, 'utf8');
-          const b = Buffer.from(envPass, 'utf8');
-          if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
-            if (adminRow) {
-              const safe = sanitizeUser(adminRow);
-              const token = signSessionToken({ id: safe.id, uid: safe.uid, role: safe.role });
-              return res.json({ token, user: safe });
-            }
-            const defaultSchool = await db.select().from(schools).limit(1);
-            const created = await db
-              .insert(users)
-              .values({
-                uid: `admin:${username}`,
-                email: `${username}@smilelearningquest.sch.id`,
-                username,
-                displayName: displayName || 'Administrator',
-                role: 'admin',
-                schoolId: defaultSchool[0]?.id ?? null,
-                gradeLevel: 9,
-                avatarConfig: { ...DEFAULT_AVATAR, characterName: 'Admin' },
-                xp: 0,
-                coins: 100,
-                level: 1,
-              })
-              .returning();
-            const safe = sanitizeUser(created[0]);
-            const token = signSessionToken({ id: safe.id, uid: safe.uid, role: safe.role });
-            return res.json({ token, user: safe });
-          }
-        }
-
-        return res.status(401).json({
-          error: adminRow?.passwordHash
-            ? 'Kata sandi administrator salah.'
-            : 'Kata sandi / passcode administrator tidak cocok. Klik "Masuk Admin dengan Akun Google" untuk masuk cepat sebagai Administrator.',
+        return res.status(403).json({
+          error: 'Login Administrator dengan username dan kata sandi telah dinonaktifkan. Gunakan akun Google Master Admin (opa.alam03@gmail.com).',
         });
       }
 
@@ -762,7 +537,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       if (requestedRole === 'admin' && authUser.role !== 'admin') {
         return res.status(403).json({
           error:
-            'Akun Google ini belum terdaftar sebagai Administrator. Gunakan akun Google pemilik (opa.alam03@gmail.com) atau masuk dengan Username & Kata Sandi Administrator.',
+            'Akses ditolak. Hanya akun Google Master Admin (opa.alam03@gmail.com) yang dapat masuk ke halaman Administrator.',
         });
       }
 

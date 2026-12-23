@@ -109,10 +109,7 @@ export function AdminDashboard({ user, onBackToGame }: AdminDashboardProps) {
   const [newClassGrade, setNewClassGrade] = useState(7);
 
   // Admin Login Credentials setup
-  const [adminCredUsername, setAdminCredUsername] = useState('admin');
-  const [adminCredDisplayName, setAdminCredDisplayName] = useState(user.displayName || 'Administrator');
-  const [adminCredPassword, setAdminCredPassword] = useState('');
-  const [adminCredConfirm, setAdminCredConfirm] = useState('');
+
 
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -237,41 +234,6 @@ export function AdminDashboard({ user, onBackToGame }: AdminDashboardProps) {
     }
   };
 
-  const handleSaveAdminPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setMsg(null);
-    setErr(null);
-    if (adminCredPassword.length < 6) {
-      setErr('Kata sandi administrator minimal 6 karakter.');
-      return;
-    }
-    if (adminCredPassword !== adminCredConfirm) {
-      setErr('Konfirmasi kata sandi administrator tidak cocok.');
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await apiFetch<{ ok: boolean; username: string; message: string }>(
-        '/api/admin/set-password',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            username: adminCredUsername.trim().toLowerCase(),
-            displayName: adminCredDisplayName.trim(),
-            password: adminCredPassword,
-          }),
-        },
-      );
-      setMsg(res.message);
-      setAdminCredPassword('');
-      setAdminCredConfirm('');
-      await loadAdmin();
-    } catch (e: unknown) {
-      setErr(e instanceof Error ? e.message : 'Gagal menyimpan kata sandi administrator.');
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const handleCreateSchool = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -576,64 +538,14 @@ export function AdminDashboard({ user, onBackToGame }: AdminDashboardProps) {
 
         {tab === 'users' && (
           <div className="space-y-6">
-            {/* Pengaturan Username & Kata Sandi Login Administrator */}
-            <form
-              onSubmit={handleSaveAdminPassword}
-              className="rounded-2xl border border-blue-200 bg-blue-50/70 p-6 space-y-4"
-            >
-              <div className="flex items-center gap-2 font-extrabold text-slate-900">
-                <Shield className="h-4 w-4 text-blue-700" />
-                <span>Atur Username &amp; Kata Sandi Masuk Administrator</span>
-              </div>
-              <p className="text-xs text-slate-600">
-                Tetapkan atau ubah username dan kata sandi Administrator agar Anda selalu bisa masuk
-                baik menggunakan Akun Google (opa.alam03@gmail.com) maupun Username &amp; Kata Sandi.
-              </p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                <input
-                  type="text"
-                  required
-                  minLength={3}
-                  value={adminCredUsername}
-                  onChange={(e) => setAdminCredUsername(e.target.value)}
-                  placeholder="Username Admin (cth: admin)"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold focus:border-blue-600 focus:outline-none"
-                />
-                <input
-                  type="text"
-                  required
-                  value={adminCredDisplayName}
-                  onChange={(e) => setAdminCredDisplayName(e.target.value)}
-                  placeholder="Nama Tampilan Admin"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={adminCredPassword}
-                  onChange={(e) => setAdminCredPassword(e.target.value)}
-                  placeholder="Kata Sandi Baru (min. 6)"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={adminCredConfirm}
-                  onChange={(e) => setAdminCredConfirm(e.target.value)}
-                  placeholder="Ulangi Kata Sandi"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-xl bg-blue-700 px-4 py-2 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
-              >
-                {busy ? 'Menyimpan...' : 'Simpan Kata Sandi Administrator'}
-              </button>
-            </form>
+            {/* Akses Master Admin dikunci hanya lewat Akun Google */}
+            <div className="rounded-2xl border border-blue-200 bg-blue-50/70 p-4 text-xs text-slate-700 flex items-center gap-2.5">
+              <Shield className="h-4 w-4 text-blue-700 shrink-0" />
+              <span>
+                Akses <strong>Master Admin</strong> dikunci khusus melalui login Google{' '}
+                <strong>opa.alam03@gmail.com</strong> (tanpa username &amp; kata sandi admin).
+              </span>
+            </div>
 
             {/* Password Reset Requests from Players */}
             {resetRequests.filter((r) => r.status === 'pending').length > 0 && (

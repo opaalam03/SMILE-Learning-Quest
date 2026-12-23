@@ -25,6 +25,8 @@ import {
   Lock,
   LogOut,
   MapPin,
+  Maximize2,
+  Minimize2,
   MoreVertical,
   Music,
   QrCode,
@@ -306,7 +308,10 @@ export function GamePlayView({
     count: number;
   } | null>(null);
   const recentJoinTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [top3Collapsed, setTop3Collapsed] = useState(false);
+  const [top3Collapsed, setTop3Collapsed] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerWidth < 768 || window.innerHeight <= 520;
+  });
   const [roomFullModal, setRoomFullModal] = useState<{
     requestedSlug: string;
     redirectSlug: string | null;
@@ -429,6 +434,70 @@ export function GamePlayView({
     if (typeof window === 'undefined') return false;
     return window.innerHeight <= 520 && window.innerWidth > window.innerHeight;
   });
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const rootEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+        if (doc.exitFullscreen) {
+          await doc.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+        try {
+          screen.orientation?.unlock?.();
+        } catch {
+          // ignore
+        }
+      } else if (rootEl.requestFullscreen) {
+        await rootEl.requestFullscreen();
+        try {
+          const orient = screen.orientation as ScreenOrientation & {
+            lock?: (o: string) => Promise<void>;
+          };
+          if (window.innerWidth < 900 && orient?.lock) {
+            await orient.lock('landscape');
+          }
+        } catch {
+          // orientation lock optional
+        }
+      } else if (rootEl.webkitRequestFullscreen) {
+        await rootEl.webkitRequestFullscreen();
+      } else {
+        showToast(
+          islandSlug === 'english-island'
+            ? 'On iPhone/Safari: tap Share → Add to Home Screen for fullscreen!'
+            : 'Di iPhone/Safari: tekan Bagikan → Tambah ke Layar Utama untuk layar penuh!',
+        );
+      }
+    } catch {
+      showToast(
+        islandSlug === 'english-island'
+          ? 'Fullscreen blocked by browser. Try rotating your phone sideways!'
+          : 'Layar penuh dibatasi browser. Coba putar ponsel miring (landscape)!',
+      );
+    }
+  }, [islandSlug]);
 
   // Real-time island clock & automatic daily 7 Kebiasaan schedule
   const [now, setNow] = useState<Date>(() => new Date());
@@ -2508,7 +2577,7 @@ export function GamePlayView({
   );
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-sky-100">
+    <div className="fixed inset-0 h-[100dvh] w-full overflow-hidden bg-sky-100">
       {/* 3D World */}
       <BabylonWorldCanvas
         islandSlug={islandSlug}
@@ -2560,18 +2629,18 @@ export function GamePlayView({
       )}
 
       {/* Minimal Top HUD Strip (unobstructed 3D walking by default) */}
-      <div className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-2 p-2 sm:p-3">
+      <div className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-1.5 sm:gap-2 px-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-[max(0.5rem,env(safe-area-inset-top))] pb-1 sm:p-3">
         {/* Compact Player Badge */}
-        <div className="pointer-events-auto flex items-center gap-2 sm:gap-2.5 rounded-xl border border-white/15 bg-slate-900/80 px-2.5 py-1.5 text-white shadow-lg backdrop-blur-md">
+        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2.5 rounded-xl border border-white/15 bg-slate-900/80 px-2 sm:px-2.5 py-1 sm:py-1.5 text-white shadow-lg backdrop-blur-md">
           <img
             src={SMILE_LOGO_SRC}
             alt="Logo SMILE"
             referrerPolicy="no-referrer"
-            className="h-6 sm:h-7 w-auto object-contain shrink-0"
+            className="hidden sm:block h-6 sm:h-7 w-auto object-contain shrink-0"
           />
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-bold leading-tight">
-              <span className="max-w-[90px] sm:max-w-[140px] truncate">
+            <div className="flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-xs font-bold leading-tight">
+              <span className="max-w-[68px] sm:max-w-[140px] truncate">
                 {user.avatarConfig?.characterName || user.displayName}
               </span>
               <span className="text-yellow-300 tabular-nums shrink-0">Lv.{user.level}</span>
@@ -2702,12 +2771,34 @@ export function GamePlayView({
 
           <button
             type="button"
+            onClick={() => void toggleFullscreen()}
+            className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-white/15 bg-slate-900/80 text-white shadow-lg backdrop-blur-md hover:bg-slate-800 cursor-pointer"
+            title={
+              isFullscreen
+                ? isEnglishIsland
+                  ? 'Exit Fullscreen'
+                  : 'Keluar Layar Penuh'
+                : isEnglishIsland
+                  ? 'Fullscreen Mode'
+                  : 'Mode Layar Penuh (Fullscreen)'
+            }
+            aria-label={isFullscreen ? 'Keluar Layar Penuh' : 'Mode Layar Penuh'}
+          >
+            {isFullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-yellow-300" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-sky-300" />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setHudMenuOpen(false);
               setMusicMenuOpen((v) => !v);
             }}
             aria-expanded={musicMenuOpen}
-            className={`relative flex h-9 w-9 items-center justify-center rounded-xl border shadow-lg backdrop-blur-md cursor-pointer transition-colors ${
+            className={`relative flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border shadow-lg backdrop-blur-md cursor-pointer transition-colors ${
               musicMenuOpen
                 ? 'border-emerald-300 bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                 : 'border-white/15 bg-slate-900/80 text-white hover:bg-slate-800'
@@ -2720,7 +2811,7 @@ export function GamePlayView({
             aria-label={isEnglishIsland ? 'Background Music Settings' : 'Pengaturan Musik Latar'}
           >
             <Music
-              className={`h-4 w-4 ${
+              className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${
                 musicMenuOpen
                   ? 'text-slate-950'
                   : bgmMuted
@@ -2738,7 +2829,7 @@ export function GamePlayView({
           <button
             type="button"
             onClick={() => setSoundEnabled((v) => !v)}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-slate-900/80 text-white shadow-lg backdrop-blur-md hover:bg-slate-800 cursor-pointer"
+            className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-white/15 bg-slate-900/80 text-white shadow-lg backdrop-blur-md hover:bg-slate-800 cursor-pointer"
             title={
               isEnglishIsland
                 ? soundEnabled
@@ -2751,9 +2842,9 @@ export function GamePlayView({
             aria-label={isEnglishIsland ? 'Toggle Sound Effects' : 'Aktif/Nonaktifkan Efek Suara'}
           >
             {soundEnabled ? (
-              <Volume2 className="h-4 w-4 text-emerald-300" />
+              <Volume2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-300" />
             ) : (
-              <VolumeX className="h-4 w-4 text-rose-300" />
+              <VolumeX className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-rose-300" />
             )}
           </button>
 
@@ -2764,7 +2855,7 @@ export function GamePlayView({
               setHudMenuOpen((v) => !v);
             }}
             aria-expanded={hudMenuOpen}
-            className={`flex min-h-[36px] items-center gap-1 rounded-xl border px-2.5 sm:px-3 py-1.5 text-xs font-extrabold shadow-lg backdrop-blur-md cursor-pointer transition-colors ${
+            className={`flex h-8 sm:h-9 items-center gap-1 rounded-xl border px-2 sm:px-3 text-xs font-extrabold shadow-lg backdrop-blur-md cursor-pointer transition-colors ${
               hudMenuOpen
                 ? 'border-yellow-300 bg-yellow-400 text-slate-950 hover:bg-yellow-300'
                 : 'border-yellow-300/45 bg-slate-900/85 text-white hover:bg-slate-800'
@@ -2780,7 +2871,7 @@ export function GamePlayView({
             }
           >
             <MoreVertical className="h-4 w-4 shrink-0" />
-            <span>
+            <span className="hidden sm:inline">
               {hudMenuOpen
                 ? isEnglishIsland
                   ? 'Close'
@@ -2788,9 +2879,9 @@ export function GamePlayView({
                 : 'Menu'}
             </span>
             {hudMenuOpen ? (
-              <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+              <ChevronUp className="h-3.5 w-3.5 shrink-0 hidden sm:block" />
             ) : (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 hidden sm:block" />
             )}
           </button>
         </div>
@@ -3283,22 +3374,30 @@ export function GamePlayView({
 
       {/* Compact Open Multiplayer Level Presence & Live Directory HUD Card */}
       {!anyModalOpen && !hudMenuOpen && !mazeState?.active && (
-        <div className="pointer-events-auto fixed top-13 sm:top-15 left-2 sm:left-3 z-20 w-[198px] sm:w-[232px] rounded-xl border border-white/15 bg-slate-900/85 p-2 text-white shadow-lg backdrop-blur-md">
+        <div
+          className={`pointer-events-auto fixed top-[max(3.15rem,calc(env(safe-area-inset-top)+2.7rem))] sm:top-15 left-[max(0.5rem,env(safe-area-inset-left))] sm:left-3 z-20 rounded-xl border border-white/15 bg-slate-900/80 text-white shadow-lg backdrop-blur-md transition-all ${
+            top3Collapsed ? 'px-2 py-1' : 'w-[188px] sm:w-[232px] p-2'
+          }`}
+        >
           <button
             type="button"
             onClick={() => setTop3Collapsed((v) => !v)}
-            className="flex w-full items-center justify-between gap-1 text-left cursor-pointer"
+            className="flex w-full items-center justify-between gap-1.5 text-left cursor-pointer"
             title={top3Collapsed ? 'Lihat Pemain Online & Top Poin Level Ini' : 'Perkecil Panel Pemain'}
           >
-            <span className="inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-extrabold">
+            <span className="inline-flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] font-extrabold">
               <span
                 className={`h-2 w-2 rounded-full shrink-0 ${
                   wsConnected ? 'bg-emerald-400' : 'bg-amber-400'
                 }`}
               />
               <Users className="h-3 w-3 text-cyan-300 shrink-0" />
-              <span className="tabular-nums">
-                {playerCount}/{maxPlayers} {isEnglishIsland ? 'In Level' : 'Di Level'}
+              <span className="tabular-nums whitespace-nowrap">
+                {playerCount}/{maxPlayers}
+                <span className="hidden sm:inline">
+                  {' '}
+                  {isEnglishIsland ? 'In Level' : 'Di Level'}
+                </span>
               </span>
               {playerCount >= maxPlayers && (
                 <span className="rounded bg-rose-500 px-1 py-0.2 text-[9px] font-black text-white">
@@ -3313,25 +3412,25 @@ export function GamePlayView({
             )}
           </button>
 
-          <div className="mt-1 flex items-center justify-between gap-1 text-[9px] font-bold">
-            <span
-              className={
-                wsConnected && mpMode === 'firestore'
-                  ? 'text-emerald-300'
-                  : wsConnected
-                    ? 'text-amber-300'
+          {!top3Collapsed && (
+            <div className="mt-1 flex items-center justify-between gap-1 text-[9px] font-bold">
+              <span
+                className={
+                  wsConnected && mpMode === 'firestore'
+                    ? 'text-emerald-300'
                     : 'text-amber-300'
-              }
-            >
-              {wsConnected
-                ? mpMode === 'firestore'
-                  ? isEnglishIsland
-                    ? 'Auto Live · Up to 20 Players'
-                    : 'Otomatis Live · Maks. 20 Pemain'
-                  : 'Mode Lokal (Fallback)'
-                : mpPresenceError || 'Menghubungkan Multiplayer...'}
-            </span>
-          </div>
+                }
+              >
+                {wsConnected
+                  ? mpMode === 'firestore'
+                    ? isEnglishIsland
+                      ? 'Auto Live · Up to 20 Players'
+                      : 'Otomatis Live · Maks. 20 Pemain'
+                    : 'Mode Lokal (Fallback)'
+                  : mpPresenceError || 'Menghubungkan Multiplayer...'}
+              </span>
+            </div>
+          )}
 
           {recentJoinBanner && (
             <div className="mt-1 rounded-lg bg-emerald-500/20 border border-emerald-400/35 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200 truncate">

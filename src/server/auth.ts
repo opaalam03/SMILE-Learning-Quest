@@ -145,7 +145,11 @@ export async function getOrCreateFirebaseUser(
   const existing = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
 
   if (existing[0]) {
-    const nextRole = isVerifiedOwnerAdmin ? 'admin' : existing[0].role;
+    const nextRole = isVerifiedOwnerAdmin
+      ? 'admin'
+      : existing[0].role === 'admin'
+        ? 'student'
+        : existing[0].role;
     const needsUpdate = existing[0].email !== email || existing[0].role !== nextRole;
     if (!needsUpdate) {
       return sanitizeUser(existing[0]);
