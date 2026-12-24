@@ -118,6 +118,7 @@ import {
 import { FishingGameModal } from './FishingGameModal';
 import { HabitsModal } from './HabitsModal';
 import { HospitalModal } from './HospitalModal';
+import { PWAInstallButton } from './PWAInstallUI';
 import { IslandMinimap } from './IslandMinimap';
 import { KiteGameModal } from './KiteGameModal';
 import { SMILE_LOGO_SRC } from './LandingPage';
@@ -502,6 +503,24 @@ export function GamePlayView({
   // Real-time island clock & automatic daily 7 Kebiasaan schedule
   const [now, setNow] = useState<Date>(() => new Date());
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [lowGraphics, setLowGraphics] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('smile_low_graphics') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleLowGraphics = () => {
+    setLowGraphics((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('smile_low_graphics', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [hornSignal, setHornSignal] = useState(0);
   const [radarSnapshot, setRadarSnapshot] = useState<IslandRadarSnapshot | null>(null);
   const [serverStationsByIsland, setServerStationsByIsland] = useState<Record<string, string[]>>({});
@@ -584,15 +603,25 @@ export function GamePlayView({
         });
       }
       const cur = userRef.current;
-      if (typeof saved.xp === 'number' && saved.xp > cur.xp) {
+      const savedXp = typeof saved.xp === 'number' ? saved.xp : cur.xp;
+      const shouldMerge =
+        savedXp > cur.xp ||
+        (savedXp === cur.xp &&
+          ((typeof saved.coins === 'number' && saved.coins > cur.coins) ||
+            (typeof saved.hearts === 'number' && saved.hearts !== cur.hearts) ||
+            (saved.collectedKeys?.length ?? 0) > (cur.collectedKeys?.length ?? 0) ||
+            (saved.badges?.length ?? 0) > (cur.badges?.length ?? 0) ||
+            Boolean(saved.avatarConfig && !cur.avatarConfig)));
+      if (shouldMerge) {
         onUserUpdated({
           ...cur,
-          xp: saved.xp,
+          xp: Math.max(cur.xp, savedXp),
           coins: typeof saved.coins === 'number' ? Math.max(cur.coins, saved.coins) : cur.coins,
           level: typeof saved.level === 'number' ? Math.max(cur.level, saved.level) : cur.level,
           hearts: typeof saved.hearts === 'number' ? saved.hearts : cur.hearts,
           collectedKeys: saved.collectedKeys?.length ? saved.collectedKeys : cur.collectedKeys,
           badges: saved.badges?.length ? saved.badges : cur.badges,
+          avatarConfig: cur.avatarConfig ?? saved.avatarConfig ?? null,
           unlockedAccessories: saved.unlockedAccessories?.length
             ? Array.from(new Set([...cur.unlockedAccessories, ...saved.unlockedAccessories]))
             : cur.unlockedAccessories,
@@ -2577,7 +2606,7 @@ export function GamePlayView({
   );
 
   return (
-    <div className="fixed inset-0 h-[100dvh] w-full overflow-hidden bg-sky-100">
+    <div className="fixed inset-0 w-full overflow-hidden bg-sky-100">
       {/* 3D World */}
       <BabylonWorldCanvas
         islandSlug={islandSlug}
@@ -2606,6 +2635,7 @@ export function GamePlayView({
         onRadarUpdate={setRadarSnapshot}
         completedKinds={effectiveCompletedStations}
         soundEnabled={soundEnabled}
+        lowGraphics={lowGraphics}
         hornSignal={hornSignal}
         dismountSignal={dismountSignal}
         respawnSignal={respawnSignal}
@@ -2941,13 +2971,35 @@ export function GamePlayView({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setHudMenuOpen(false);
-                  setShowAlarmSettings(true);
-                }}
-                className="flex items-center gap-2 rounded-xl border border-amber-300/35 bg-slate-900/90 px-3 py-1.5 text-left hover:bg-slate-800 cursor-pointer"
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={toggleLowGraphics}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                    lowGraphics
+                      ? 'border-amber-300/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                      : 'border-white/20 bg-slate-800/80 text-slate-200 hover:bg-slate-700'
+                  }`}
+                  title={
+                    isEnglishIsland
+                      ? 'Switch 3D resolution for smoother performance on budget phones'
+                      : 'Ubah kualitas grafis 3D agar lebih ringan di HP berspesifikasi rendah'
+                  }
+                >
+                  <span>
+                    {isEnglishIsland
+                      ? `Graphics: ${lowGraphics ? 'Eco' : 'Normal'}`
+                      : `Grafis: ${lowGraphics ? 'Hemat' : 'Normal'}`}
+                  </span>
+                </button>
+                <PWAInstallButton compact english={isEnglishIsland} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHudMenuOpen(false);
+                    setShowAlarmSettings(true);
+                  }}
+                  className="flex items-center gap-2 rounded-xl border border-amber-300/35 bg-slate-900/90 px-3 py-1.5 text-left hover:bg-slate-800 cursor-pointer"
               >
                 <Clock className="h-4 w-4 text-yellow-300 shrink-0" />
                 <div>
@@ -2962,7 +3014,8 @@ export function GamePlayView({
                     </span>
                   </div>
                 </div>
-              </button>
+                </button>
+              </div>
             </div>
 
             {/* Row 2: Island Selector */}
@@ -3741,7 +3794,7 @@ export function GamePlayView({
         <div
           className={`pointer-events-auto fixed left-1/2 z-30 -translate-x-1/2 flex justify-center ${
             isCompactLandscape
-              ? 'bottom-10 w-[260px] max-w-[60vw]'
+              ? 'bottom-[max(0.9rem,calc(env(safe-area-inset-bottom,0px)+0.65rem))] w-[240px] max-w-[48vw]'
               : 'bottom-40 sm:bottom-10 w-[90vw] max-w-md'
           }`}
         >

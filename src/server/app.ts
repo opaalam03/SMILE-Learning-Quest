@@ -40,6 +40,7 @@ const SERVERLESS_MP_FALLBACK = {
 
 export function createExpressApp(mpServer?: SmileQuestMultiplayerServer) {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
   registerRoutes(app, mpServer ?? SERVERLESS_MP_FALLBACK);
 

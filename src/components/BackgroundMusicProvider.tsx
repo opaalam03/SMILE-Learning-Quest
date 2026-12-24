@@ -373,7 +373,7 @@ export function BackgroundMusicProvider({ children }: { children: React.ReactNod
       <audio
         ref={audioRef}
         src={currentTrack.src}
-        preload="auto"
+        preload="none"
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         onEnded={handleEnded}

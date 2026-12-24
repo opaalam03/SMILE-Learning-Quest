@@ -1,7 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { db, isDatabaseConnectionError } from '../db/index.ts';
@@ -9,25 +6,16 @@ import { classes, schools, users, type AvatarConfig } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 
 function loadOrCreateRuntimeSessionSecret(): string {
-  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) {
-    return process.env.SESSION_SECRET.trim();
+  const configured = process.env.SESSION_SECRET?.trim();
+  if (configured && configured.length >= 16) {
+    return configured;
   }
-  const secretPath = path.join(os.tmpdir(), 'smilequest-session.secret');
-  try {
-    const existing = fs.readFileSync(secretPath, 'utf8').trim();
-    if (existing.length >= 32) {
-      return existing;
-    }
-  } catch {
-    // create below
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL) {
+    console.warn(
+      'SESSION_SECRET belum dikonfigurasi pada environment produksi. Sesi kelas dapat keluar saat server restart/cold start.',
+    );
   }
-  const generated = crypto.randomBytes(32).toString('hex');
-  try {
-    fs.writeFileSync(secretPath, generated, { encoding: 'utf8', mode: 0o600 });
-  } catch {
-    // ignore if tmpdir is read-only
-  }
-  return generated;
+  return crypto.randomBytes(32).toString('hex');
 }
 
 const RUNTIME_SESSION_SECRET = loadOrCreateRuntimeSessionSecret();
@@ -202,7 +190,7 @@ export async function getOrCreateFirebaseUser(
       target: users.uid,
       set: {
         email,
-        ...(isVerifiedOwnerAdmin ? { role: 'admin' } : {}),
+        role: isVerifiedOwnerAdmin ? 'admin' : 'student',
         lastActiveAt: new Date(),
       },
     })
@@ -240,7 +228,7 @@ export async function authenticateToken(token: string): Promise<SafeUser | null>
       .from(users)
       .where(eq(users.id, sessionPayload.userId))
       .limit(1);
-    if (!rows[0]) return null;
+    if (!rows[0] || rows[0].uid !== sessionPayload.uid) return null;
     return sanitizeUser(rows[0]);
   }
 

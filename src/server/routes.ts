@@ -50,6 +50,62 @@ function computeLevel(xp: number): number {
 }
 
 export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServer) {
+  // Simple in-memory rate limiter for auth & abuse-sensitive endpoints
+  const routeRateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const checkRouteRateLimit = (key: string, maxRequests: number, windowMs: number): boolean => {
+    const now = Date.now();
+    if (routeRateBuckets.size > 1000) {
+      for (const [k, v] of routeRateBuckets.entries()) {
+        if (now >= v.resetAt) routeRateBuckets.delete(k);
+      }
+    }
+    const cur = routeRateBuckets.get(key);
+    if (!cur || now >= cur.resetAt) {
+      routeRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    if (cur.count >= maxRequests) return false;
+    cur.count += 1;
+    return true;
+  };
+
+  // Shared precise 0.5-step hearts persistence helpers (keeps users.hearts & hearts_precise in sync)
+  const readPreciseHearts = async (userId: number, fallbackHearts: number, maxH: number) => {
+    const key = `hearts_precise:${userId}`;
+    const rows = await db.select().from(gameConfig).where(eq(gameConfig.key, key)).limit(1);
+    const val = (rows[0]?.value as { hearts?: number } | undefined)?.hearts;
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return Math.max(0, Math.min(maxH, Math.round(val * 2) / 2));
+    }
+    return Math.max(0, Math.min(maxH, fallbackHearts));
+  };
+
+  const writePreciseHearts = async (userId: number, value: number) => {
+    const key = `hearts_precise:${userId}`;
+    const rounded = Math.max(0, Math.round(value * 2) / 2);
+    await db
+      .insert(gameConfig)
+      .values({ key, value: { hearts: rounded }, updatedAt: new Date() })
+      .onConflictDoUpdate({
+        target: gameConfig.key,
+        set: { value: { hearts: rounded }, updatedAt: new Date() },
+      });
+    return rounded;
+  };
+
+  const syncAddedHearts = async (userId: number, currentIntHearts: number, maxH: number, delta: number) => {
+    if (delta <= 0) {
+      return { precise: await readPreciseHearts(userId, currentIntHearts, maxH), intHearts: currentIntHearts };
+    }
+    const curPrecise = await readPreciseHearts(userId, currentIntHearts, maxH);
+    const nextPrecise = Math.min(maxH, Math.round((curPrecise + delta) * 2) / 2);
+    await writePreciseHearts(userId, nextPrecise);
+    return { precise: nextPrecise, intHearts: Math.max(1, Math.ceil(nextPrecise)) };
+  };
+
+  const lastDamageAtByUser = new Map<number, number>();
+  const lastHealXpAtByUser = new Map<number, number>();
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
@@ -284,6 +340,12 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
 
   app.post('/api/auth/classroom-login', async (req, res) => {
     try {
+      const loginKey = `login:${req.ip || 'unknown'}:${String(req.body?.username || '').trim().toLowerCase()}`;
+      if (!checkRouteRateLimit(loginKey, 15, 5 * 60_000)) {
+        return res.status(429).json({
+          error: 'Terlalu banyak percobaan masuk. Mohon tunggu beberapa menit lalu coba lagi.',
+        });
+      }
       const role = String(req.body?.role || 'student');
       const schoolCode = String(req.body?.schoolCode || '').trim().toUpperCase();
       const username = String(req.body?.username || '').trim().toLowerCase();
@@ -357,7 +419,13 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
             error: 'Akun ini adalah Administrator. Silakan masuk melalui menu Administrator.',
           });
         }
-        const nextHearts = Math.min(existing[0].maxHearts, existing[0].hearts + 1);
+        const syncedLoginH = await syncAddedHearts(
+          existing[0].id,
+          existing[0].hearts,
+          existing[0].maxHearts,
+          1,
+        );
+        const nextHearts = syncedLoginH.intHearts;
         const reqReligion = String(req.body?.religion || '');
         const nextReligion = FAITH_PLACES.some((f) => f.religion === reqReligion)
           ? reqReligion
@@ -371,7 +439,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         const token = signSessionToken({ id: safe.id, uid: safe.uid, role: safe.role });
         return res.json({
           token,
-          user: safe,
+          user: { ...safe, hearts: syncedLoginH.precise },
           isNewUser: false,
           loginHeartRestored: nextHearts > existing[0].hearts,
         });
@@ -546,7 +614,13 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const validReligion = FAITH_PLACES.some((f) => f.religion === religionRaw)
         ? religionRaw
         : 'Islam';
-      const nextHearts = Math.min(authUser.maxHearts, authUser.hearts + 1);
+      const syncedGoogleH = await syncAddedHearts(
+        authUser.id,
+        authUser.hearts,
+        authUser.maxHearts,
+        1,
+      );
+      const nextHearts = syncedGoogleH.intHearts;
       const createdAtMs = authUser.createdAt ? new Date(authUser.createdAt).getTime() : 0;
       const isNewUser =
         createdAtMs > 0 &&
@@ -569,7 +643,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      res.json({ user: sanitizeUser(updated[0]), isNewUser });
+      res.json({ user: { ...sanitizeUser(updated[0]), hearts: syncedGoogleH.precise }, isNewUser });
     } catch (err) {
       console.error('Google sync error:', err);
       if (isDatabaseConnectionError(err)) {
@@ -625,6 +699,11 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
 
   app.post('/api/auth/forgot-password/lookup', async (req, res) => {
     try {
+      if (!checkRouteRateLimit(`fp_lookup:${req.ip || 'unknown'}`, 15, 5 * 60_000)) {
+        return res.status(429).json({
+          error: 'Terlalu banyak permintaan cek akun. Mohon tunggu beberapa menit.',
+        });
+      }
       const username = String(req.body?.username || '').trim().toLowerCase();
       if (!username || username.length < 3) {
         return res.status(400).json({ error: 'Masukkan username akun terlebih dahulu.' });
@@ -680,6 +759,11 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
 
   app.post('/api/auth/forgot-password/reset', async (req, res) => {
     try {
+      if (!checkRouteRateLimit(`fp_reset:${req.ip || 'unknown'}`, 10, 5 * 60_000)) {
+        return res.status(429).json({
+          error: 'Terlalu banyak percobaan reset kata sandi. Mohon tunggu beberapa menit.',
+        });
+      }
       const username = String(req.body?.username || '').trim().toLowerCase();
       const securityAnswer = String(req.body?.securityAnswer || '').trim().toLowerCase();
       const adminResetCode = String(req.body?.adminResetCode || '').trim().toUpperCase();
@@ -1275,7 +1359,13 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const newXp = (freshUser?.xp ?? 0) + xpAwarded;
       const newCoins = (freshUser?.coins ?? 0) + coinsAwarded;
       const newLevel = computeLevel(newXp);
-      const newHearts = Math.min(freshUser?.maxHearts ?? 5, (freshUser?.hearts ?? 5) + 1);
+      const syncedHabitH = await syncAddedHearts(
+        authUser.id,
+        freshUser?.hearts ?? 5,
+        freshUser?.maxHearts ?? 5,
+        1,
+      );
+      const newHearts = syncedHabitH.intHearts;
 
       const [updatedUser] = await db
         .update(users)
@@ -1361,7 +1451,13 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const newXp = (freshUser?.xp ?? 0) + xpAwarded;
       const newCoins = (freshUser?.coins ?? 0) + coinsAwarded;
       const newLevel = computeLevel(newXp);
-      const newHearts = Math.min(freshUser?.maxHearts ?? 5, (freshUser?.hearts ?? 5) + 1);
+      const syncedWorshipH = await syncAddedHearts(
+        authUser.id,
+        freshUser?.hearts ?? 5,
+        freshUser?.maxHearts ?? 5,
+        1,
+      );
+      const newHearts = syncedWorshipH.intHearts;
 
       const [updatedUser] = await db
         .update(users)
@@ -1510,7 +1606,13 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const newCoins = (freshUser?.coins ?? 0) + coinsAwarded;
       const newLevel = computeLevel(newXp);
       const heartBonus = correctCount >= 4 ? 1 : 0;
-      const newHearts = Math.min(freshUser?.maxHearts ?? 5, (freshUser?.hearts ?? 5) + heartBonus);
+      const syncedMathH = await syncAddedHearts(
+        authUser.id,
+        freshUser?.hearts ?? 5,
+        freshUser?.maxHearts ?? 5,
+        heartBonus,
+      );
+      const newHearts = syncedMathH.intHearts;
 
       const [updatedUser] = await db
         .update(users)
@@ -1542,28 +1644,6 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
   });
 
   // Hearts / Health system: fall damage, half-heart quiz penalty & UKS/Rumah Sakit recovery
-  const readPreciseHearts = async (userId: number, fallbackHearts: number, maxH: number) => {
-    const key = `hearts_precise:${userId}`;
-    const rows = await db.select().from(gameConfig).where(eq(gameConfig.key, key)).limit(1);
-    const val = (rows[0]?.value as { hearts?: number } | undefined)?.hearts;
-    if (typeof val === 'number' && Number.isFinite(val)) {
-      return Math.max(0, Math.min(maxH, Math.round(val * 2) / 2));
-    }
-    return Math.max(0, Math.min(maxH, fallbackHearts));
-  };
-
-  const writePreciseHearts = async (userId: number, value: number) => {
-    const key = `hearts_precise:${userId}`;
-    const rounded = Math.round(value * 2) / 2;
-    await db
-      .insert(gameConfig)
-      .values({ key, value: { hearts: rounded }, updatedAt: new Date() })
-      .onConflictDoUpdate({
-        target: gameConfig.key,
-        set: { value: { hearts: rounded }, updatedAt: new Date() },
-      });
-    return rounded;
-  };
 
   app.get('/api/me/hearts/state', requireAuth, async (req: AuthRequest, res) => {
     try {
@@ -1611,9 +1691,25 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
   app.post('/api/me/hearts/damage', requireAuth, async (req: AuthRequest, res) => {
     try {
       const authUser = req.authUser!;
+      const nowMs = Date.now();
+      const lastDmg = lastDamageAtByUser.get(authUser.id) ?? 0;
       const [fresh] = await db.select().from(users).where(eq(users.id, authUser.id)).limit(1);
       const maxH = fresh?.maxHearts ?? 5;
       const curPrecise = await readPreciseHearts(authUser.id, fresh?.hearts ?? maxH, maxH);
+      if (nowMs - lastDmg < 2500) {
+        return res.json({
+          hearts: curPrecise,
+          respawned: false,
+          lowHealth: curPrecise <= 1.5,
+          user: sanitizeUser(fresh),
+        });
+      }
+      if (lastDamageAtByUser.size > 1000) {
+        for (const [k, ts] of lastDamageAtByUser.entries()) {
+          if (nowMs - ts > 60_000) lastDamageAtByUser.delete(k);
+        }
+      }
+      lastDamageAtByUser.set(authUser.id, nowMs);
       const reduced = Math.round((curPrecise - 1) * 2) / 2;
       const respawned = reduced <= 0;
       const finalPrecise = respawned ? 1 : reduced;
@@ -1644,7 +1740,18 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const [fresh] = await db.select().from(users).where(eq(users.id, authUser.id)).limit(1);
       const maxH = fresh?.maxHearts ?? 5;
       const prevPrecise = await readPreciseHearts(authUser.id, fresh?.hearts ?? maxH, maxH);
-      const xpBonus = prevPrecise < maxH ? 10 : 0;
+      const nowMs = Date.now();
+      const lastHealXp = lastHealXpAtByUser.get(authUser.id) ?? 0;
+      const canGainHealXp = prevPrecise < maxH && nowMs - lastHealXp >= 180_000;
+      const xpBonus = canGainHealXp ? 10 : 0;
+      if (canGainHealXp) {
+        if (lastHealXpAtByUser.size > 1000) {
+          for (const [k, ts] of lastHealXpAtByUser.entries()) {
+            if (nowMs - ts > 180_000) lastHealXpAtByUser.delete(k);
+          }
+        }
+        lastHealXpAtByUser.set(authUser.id, nowMs);
+      }
       const newXp = (fresh?.xp ?? 0) + xpBonus;
       const newLevel = computeLevel(newXp);
       const source = req.body?.source === 'uks' ? 'uks' : 'hospital';
@@ -1674,9 +1781,7 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
     }
   });
 
-  // Track coin pickups per session + persistent puzzle keys
-  const claimedCoinPickups = new Map<number, Set<string>>();
-
+  // Track daily coin pickups persistently in gameConfig + persistent puzzle keys
   app.post('/api/world/pickup', requireAuth, async (req: AuthRequest, res) => {
     try {
       const authUser = req.authUser!;
@@ -1714,15 +1819,29 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         return res.json({ alreadyCollected: false, xpAwarded: 25, coinsAwarded: 15, user: sanitizeUser(updated) });
       }
 
-      let userCoinSet = claimedCoinPickups.get(authUser.id);
-      if (!userCoinSet) {
-        userCoinSet = new Set();
-        claimedCoinPickups.set(authUser.id, userCoinSet);
-      }
-      if (userCoinSet.has(itemId)) {
+      const dayKey = new Date().toISOString().slice(0, 10);
+      const coinConfigKey = `coins_daily:${authUser.id}:${dayKey}`;
+      const existingRows = await db
+        .select()
+        .from(gameConfig)
+        .where(eq(gameConfig.key, coinConfigKey))
+        .limit(1);
+      const rawItems = (existingRows[0]?.value as { items?: string[] } | undefined)?.items;
+      const claimedList = Array.isArray(rawItems) ? rawItems.map(String) : [];
+      if (claimedList.includes(itemId)) {
         return res.json({ alreadyCollected: true, xpAwarded: 0, coinsAwarded: 0, user: sanitizeUser(fresh) });
       }
-      userCoinSet.add(itemId);
+      if (claimedList.length >= 120) {
+        return res.json({ alreadyCollected: true, xpAwarded: 0, coinsAwarded: 0, user: sanitizeUser(fresh) });
+      }
+      const nextClaimed = [...claimedList, itemId];
+      await db
+        .insert(gameConfig)
+        .values({ key: coinConfigKey, value: { items: nextClaimed }, updatedAt: new Date() })
+        .onConflictDoUpdate({
+          target: gameConfig.key,
+          set: { value: { items: nextClaimed }, updatedAt: new Date() },
+        });
 
       const newCoins = fresh.coins + 5;
       const [updated] = await db
@@ -1765,7 +1884,13 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const newXp = (fresh?.xp ?? 0) + xpAwarded;
       const newCoins = (fresh?.coins ?? 0) + coinsAwarded;
       const newLevel = computeLevel(newXp);
-      const newHearts = Math.min(fresh?.maxHearts ?? 5, (fresh?.hearts ?? 5) + 1);
+      const syncedHwH = await syncAddedHearts(
+        authUser.id,
+        fresh?.hearts ?? 5,
+        fresh?.maxHearts ?? 5,
+        1,
+      );
+      const newHearts = syncedHwH.intHearts;
 
       const [updated] = await db
         .update(users)
@@ -1835,7 +1960,13 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const newXp = (fresh?.xp ?? 0) + xpAwarded;
       const newCoins = (fresh?.coins ?? 0) + coinsAwarded;
       const newLevel = computeLevel(newXp);
-      const newHearts = Math.min(fresh?.maxHearts ?? 5, (fresh?.hearts ?? 5) + heartBonus);
+      const syncedCleanH = await syncAddedHearts(
+        authUser.id,
+        fresh?.hearts ?? 5,
+        fresh?.maxHearts ?? 5,
+        heartBonus,
+      );
+      const newHearts = syncedCleanH.intHearts;
 
       const [updated] = await db
         .update(users)
@@ -1901,7 +2032,8 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const coinsAwarded = 25 + bonusCoins;
       const prevHearts = fresh.hearts ?? 5;
       const maxHearts = fresh.maxHearts ?? 5;
-      const newHearts = Math.min(maxHearts, prevHearts + 1);
+      const syncedTgH = await syncAddedHearts(authUser.id, prevHearts, maxHearts, 1);
+      const newHearts = syncedTgH.intHearts;
       const heartBonus = newHearts > prevHearts ? 1 : 0;
 
       const newXp = fresh.xp + xpAwarded;
@@ -2003,7 +2135,8 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
 
       const prevHearts = fresh.hearts ?? 5;
       const maxHearts = fresh.maxHearts ?? 5;
-      const nextHearts = rank <= 3 ? Math.min(maxHearts, prevHearts + 1) : prevHearts;
+      const syncedRaceH = await syncAddedHearts(authUser.id, prevHearts, maxHearts, rank <= 3 ? 1 : 0);
+      const nextHearts = syncedRaceH.intHearts;
       const heartBonus = nextHearts > prevHearts ? 1 : 0;
 
       const newXp = fresh.xp + xpAwarded;
@@ -2063,7 +2196,8 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const coinsAwarded = 25 + coinsCollected * 10;
       const prevHearts = fresh.hearts ?? 5;
       const maxHearts = fresh.maxHearts ?? 5;
-      const nextHearts = Math.min(maxHearts, prevHearts + 1);
+      const syncedMazeH = await syncAddedHearts(authUser.id, prevHearts, maxHearts, 1);
+      const nextHearts = syncedMazeH.intHearts;
       const heartBonus = nextHearts > prevHearts ? 1 : 0;
 
       const newXp = fresh.xp + xpAwarded;
@@ -2158,7 +2292,8 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
 
       const prevHearts = fresh.hearts ?? 5;
       const maxHearts = fresh.maxHearts ?? 5;
-      const nextHearts = grantHeart ? Math.min(maxHearts, prevHearts + 1) : prevHearts;
+      const syncedMgH = await syncAddedHearts(authUser.id, prevHearts, maxHearts, grantHeart ? 1 : 0);
+      const nextHearts = syncedMgH.intHearts;
       const heartBonus = nextHearts > prevHearts ? 1 : 0;
 
       const newXp = fresh.xp + xpAwarded;
@@ -2813,16 +2948,25 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
   app.patch('/api/admin/users/:id/role', requireAuth, requireRole('admin'), async (req, res) => {
     try {
       const targetId = Number(req.params.id);
+      if (!Number.isInteger(targetId) || targetId <= 0) {
+        return res.status(400).json({ error: 'ID pengguna tidak valid.' });
+      }
       const role = String(req.body?.role || '');
-      if (!['student', 'teacher', 'admin'].includes(role)) {
-        return res.status(400).json({ error: 'Peran tidak valid.' });
+      if (!['student', 'teacher'].includes(role)) {
+        return res.status(403).json({
+          error: 'Peran admin hanya diperuntukkan bagi akun Google Master Admin (opa.alam03@gmail.com).',
+        });
+      }
+      const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+      if (!targetUser) return res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      if ((targetUser.email || '').trim().toLowerCase() === 'opa.alam03@gmail.com') {
+        return res.status(403).json({ error: 'Peran akun Master Admin tidak dapat diubah.' });
       }
       const [updated] = await db
         .update(users)
         .set({ role })
         .where(eq(users.id, targetId))
         .returning();
-      if (!updated) return res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
       res.json({ user: sanitizeUser(updated) });
     } catch (err) {
       console.error('Admin update role error:', err);
@@ -2833,8 +2977,11 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
   app.patch('/api/admin/islands/:id', requireAuth, requireRole('admin'), async (req, res) => {
     try {
       const islandId = Number(req.params.id);
+      if (!Number.isInteger(islandId) || islandId <= 0) {
+        return res.status(400).json({ error: 'ID pulau tidak valid.' });
+      }
       const isUnlockedDefault = Boolean(req.body?.isUnlockedDefault);
-      const minLevel = Math.max(1, Number(req.body?.minLevel || 1));
+      const minLevel = Math.min(20, Math.max(1, Math.round(Number(req.body?.minLevel || 1))));
       const [updated] = await db
         .update(islands)
         .set({ isUnlockedDefault, minLevel })
@@ -3937,7 +4084,8 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const coinsAwarded = 12;
       const prevHearts = fresh.hearts ?? 5;
       const maxHearts = fresh.maxHearts ?? 5;
-      const nextHearts = Math.min(maxHearts, prevHearts + 1);
+      const syncedCivicH = await syncAddedHearts(authUser.id, prevHearts, maxHearts, 1);
+      const nextHearts = syncedCivicH.intHearts;
       const heartBonus = nextHearts > prevHearts ? 1 : 0;
       const newXp = fresh.xp + xpAwarded;
       const newLevel = computeLevel(newXp);
@@ -4198,10 +4346,10 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         return res.status(400).json({ error: 'Item atau materi ini sudah kamu miliki.' });
       }
 
+      const maxHearts = fresh.maxHearts ?? 5;
+      const curPreciseHearts = await readPreciseHearts(authUser.id, fresh.hearts ?? 5, maxHearts);
       if (item.effectType === 'heal_hearts') {
-        const curHearts = fresh.hearts ?? 5;
-        const maxHearts = fresh.maxHearts ?? 5;
-        if (curHearts >= maxHearts) {
+        if (curPreciseHearts >= maxHearts) {
           return res.status(400).json({
             error: 'Nyawa (Hati) milikmu sudah penuh! Simpan koinmu untuk kebutuhan lain.',
           });
@@ -4215,10 +4363,12 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       }
 
       const nextUnlocked = permanentCode ? [...currentUnlocked, permanentCode] : currentUnlocked;
-      const nextHearts =
+      const nextPreciseHearts =
         item.effectType === 'heal_hearts'
-          ? Math.min(fresh.maxHearts ?? 5, (fresh.hearts ?? 5) + (item.healAmount ?? 2))
-          : fresh.hearts ?? 5;
+          ? Math.min(maxHearts, Math.round((curPreciseHearts + (item.healAmount ?? 2)) * 2) / 2)
+          : curPreciseHearts;
+      const nextHearts =
+        item.effectType === 'heal_hearts' ? Math.max(1, Math.ceil(nextPreciseHearts)) : fresh.hearts ?? 5;
       const nextXp =
         item.effectType === 'xp_boost' ? fresh.xp + (item.xpAmount ?? 55) : fresh.xp;
       const nextLevel = computeLevel(nextXp);
@@ -4238,6 +4388,9 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
 
       if (!updated) {
         return res.status(400).json({ error: 'Koin tidak mencukupi untuk transaksi ini.' });
+      }
+      if (item.effectType === 'heal_hearts') {
+        await writePreciseHearts(authUser.id, nextPreciseHearts);
       }
 
       mpServer.syncPlayerProfile(authUser.id, { level: nextLevel, xp: nextXp });

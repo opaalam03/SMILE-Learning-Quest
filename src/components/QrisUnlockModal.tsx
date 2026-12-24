@@ -13,6 +13,7 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  Camera,
   CheckCircle2,
   Clock,
   Eye,
@@ -481,7 +482,7 @@ export function QrisUnlockModal({
             assignedCode: string;
             createdAtMs: number;
           }>;
-        }>(`/api/qris/public?wa=${encodeURIComponent(cleanWa)}`);
+        }>('/api/qris/public');
         if (active && Array.isArray(res.myReports) && res.myReports.length > 0) {
           setBackendReports(res.myReports);
           setReportSubmitted(true);
@@ -498,12 +499,7 @@ export function QrisUnlockModal({
 
   useEffect(() => {
     let active = true;
-    const buildPublicEndpoint = () => {
-      const wa = waNumberRef.current.trim();
-      return wa.replace(/\D/g, '').length >= 8
-        ? `/api/qris/public?wa=${encodeURIComponent(wa)}`
-        : '/api/qris/public';
-    };
+    const buildPublicEndpoint = () => '/api/qris/public';
 
     const loadQris = async () => {
       // 1. Always read public merchant QRIS settings directly from Firestore (works for ALL accounts)
@@ -1035,6 +1031,14 @@ export function QrisUnlockModal({
                       </span>
                     </div>
                   </div>
+
+                  <div className="w-full rounded-xl border border-amber-300 bg-amber-50 p-3 text-left text-[11px] leading-relaxed text-amber-950 flex items-start gap-2">
+                    <Camera className="h-4 w-4 shrink-0 text-amber-700 mt-0.5" />
+                    <span>
+                      <strong>Informasi Penting:</strong> Harap untuk mengirimkan tampilan tangkap
+                      layar atau bukti telah melakukan top up.
+                    </span>
+                  </div>
                 </div>
 
                 {/* Right: Transfer Confirmation & WA Admin */}
@@ -1140,14 +1144,21 @@ export function QrisUnlockModal({
                     <button
                       type="submit"
                       disabled={busy || !waNumber.trim()}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 py-2.5 text-xs font-extrabold text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+                      className="w-full flex flex-col items-center justify-center gap-0.5 rounded-xl bg-blue-700 px-3 py-2.5 text-center text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
                     >
-                      <ShieldCheck className="h-4 w-4" />
-                      <span>
-                        {busy
-                          ? 'Mengirim Permintaan Verifikasi...'
-                          : 'Minta Verifikasi Pembayaran ke Admin'}
+                      <span className="inline-flex items-center justify-center gap-2 text-xs font-extrabold">
+                        <ShieldCheck className="h-4 w-4 shrink-0" />
+                        <span>
+                          {busy
+                            ? 'Mengirim Permintaan Verifikasi...'
+                            : 'Minta Verifikasi Pembayaran ke Admin'}
+                        </span>
                       </span>
+                      {!busy && (
+                        <span className="text-[10px] font-semibold text-amber-200 leading-tight">
+                          (Jangan Lupa Mengirimkan bukti screenshot top up Anda)
+                        </span>
+                      )}
                     </button>
 
                     {adminWaUrl && (

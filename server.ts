@@ -20,9 +20,29 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
+      plugins: [
+        {
+          name: 'disable-vite-hmr-client-connect',
+          transform(code, id) {
+            if (id.includes('/vite/dist/client/client.mjs') || id.endsWith('@vite/client')) {
+              return {
+                code: code
+                  .replace(
+                    'transport.connect(createHMRHandler(handleMessage));',
+                    '/* HMR disabled */',
+                  )
+                  .replace('wsTransport.send(data);', '/* HMR disabled */'),
+                map: null,
+              };
+            }
+            return null;
+          },
+        },
+      ],
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
       },
       appType: 'spa',
     });

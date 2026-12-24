@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Express, NextFunction, Response } from 'express';
-import { eq } from 'drizzle-orm';
+import { eq, or, sql } from 'drizzle-orm';
+import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 import { db, hasSqlConfig, isDatabaseConnectionError } from '../db/index.ts';
 import { gameConfig, users } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
@@ -12,6 +13,81 @@ import {
   sanitizeUser,
   type AuthRequest,
 } from './auth.ts';
+
+const redeemAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkRedeemRateLimit(key: string, maxAttempts = 8, windowMs = 5 * 60_000): boolean {
+  const now = Date.now();
+  if (redeemAttempts.size > 500) {
+    for (const [k, v] of redeemAttempts.entries()) {
+      if (now >= v.resetAt) redeemAttempts.delete(k);
+    }
+  }
+  const entry = redeemAttempts.get(key);
+  if (!entry || now >= entry.resetAt) {
+    redeemAttempts.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxAttempts) return false;
+  entry.count += 1;
+  return true;
+}
+
+// Serialize concurrent QRIS code/report mutations across requests and serverless instances
+const QRIS_ADVISORY_LOCK_KEY = 72491043;
+let qrisLocalQueue: Promise<void> = Promise.resolve();
+
+async function withQrisLock<T>(
+  fn: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>,
+): Promise<T> {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const prev = qrisLocalQueue;
+  qrisLocalQueue = prev.then(() => gate);
+  await prev;
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${QRIS_ADVISORY_LOCK_KEY})`);
+      return await fn(tx);
+    });
+  } finally {
+    release();
+  }
+}
+
+async function verifyFirestoreUserUnlock(
+  idToken: string,
+  expectedUid: string,
+  expectedCode: string,
+): Promise<boolean> {
+  if (!isLikelyFirebaseJwt(idToken) || !firebaseConfig?.projectId || !firebaseConfig?.firestoreDatabaseId) {
+    return false;
+  }
+  try {
+    const projectId = encodeURIComponent(firebaseConfig.projectId);
+    const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId);
+    const uid = encodeURIComponent(expectedUid);
+    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${dbId}/documents/user_unlocks/${uid}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) return false;
+    const doc = (await resp.json()) as {
+      fields?: {
+        premiumLevelUnlocked?: { booleanValue?: boolean };
+        activatedCode?: { stringValue?: string };
+      };
+    };
+    const unlocked = doc.fields?.premiumLevelUnlocked?.booleanValue === true;
+    const activatedCode = String(doc.fields?.activatedCode?.stringValue || '').trim().toUpperCase();
+    return unlocked && activatedCode === expectedCode;
+  } catch {
+    return false;
+  }
+}
 
 function requireSqlDb(_req: AuthRequest, res: Response, next: NextFunction) {
   if (!hasSqlConfig()) {
@@ -157,22 +233,52 @@ async function getStoredQrisSettings(): Promise<QrisSettingsServer> {
   };
 }
 
-async function getStoredCodes(): Promise<TopupCodeServer[]> {
-  const data = await getConfigJson<{ items?: TopupCodeServer[] }>('qris_codes', { items: [] });
+type QrisTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function getConfigJsonTx<T>(tx: QrisTx, key: string, fallback: T): Promise<T> {
+  const rows = await tx.select().from(gameConfig).where(eq(gameConfig.key, key)).limit(1);
+  if (!rows[0]?.value) return fallback;
+  return rows[0].value as T;
+}
+
+async function setConfigJsonTx(tx: QrisTx, key: string, value: Record<string, unknown>): Promise<void> {
+  await tx
+    .insert(gameConfig)
+    .values({ key, value, updatedAt: new Date() })
+    .onConflictDoUpdate({
+      target: gameConfig.key,
+      set: { value, updatedAt: new Date() },
+    });
+}
+
+async function getStoredCodes(tx?: QrisTx): Promise<TopupCodeServer[]> {
+  const data = tx
+    ? await getConfigJsonTx<{ items?: TopupCodeServer[] }>(tx, 'qris_codes', { items: [] })
+    : await getConfigJson<{ items?: TopupCodeServer[] }>('qris_codes', { items: [] });
   return Array.isArray(data.items) ? data.items : [];
 }
 
-async function saveStoredCodes(items: TopupCodeServer[]): Promise<void> {
-  await setConfigJson('qris_codes', { items: items.slice(0, 1000) });
+async function saveStoredCodes(items: TopupCodeServer[], tx?: QrisTx): Promise<void> {
+  if (tx) {
+    await setConfigJsonTx(tx, 'qris_codes', { items: items.slice(0, 1000) });
+  } else {
+    await setConfigJson('qris_codes', { items: items.slice(0, 1000) });
+  }
 }
 
-async function getStoredReports(): Promise<TopupReportServer[]> {
-  const data = await getConfigJson<{ items?: TopupReportServer[] }>('qris_reports', { items: [] });
+async function getStoredReports(tx?: QrisTx): Promise<TopupReportServer[]> {
+  const data = tx
+    ? await getConfigJsonTx<{ items?: TopupReportServer[] }>(tx, 'qris_reports', { items: [] })
+    : await getConfigJson<{ items?: TopupReportServer[] }>('qris_reports', { items: [] });
   return Array.isArray(data.items) ? data.items : [];
 }
 
-async function saveStoredReports(items: TopupReportServer[]): Promise<void> {
-  await setConfigJson('qris_reports', { items: items.slice(0, 500) });
+async function saveStoredReports(items: TopupReportServer[], tx?: QrisTx): Promise<void> {
+  if (tx) {
+    await setConfigJsonTx(tx, 'qris_reports', { items: items.slice(0, 500) });
+  } else {
+    await setConfigJson('qris_reports', { items: items.slice(0, 500) });
+  }
 }
 
 const CODE_STATUS_RANK: Record<TopupCodeServer['status'], number> = {
@@ -282,7 +388,6 @@ export function registerQrisRoutes(app: Express) {
       let activatedAt = '';
 
       const authHeader = req.headers.authorization;
-      const queryWaNorm = normalizeWaServer(String(req.query?.wa || ''));
       let myReports: Array<{
         id: string;
         uniqueNominal: number;
@@ -313,6 +418,7 @@ export function registerQrisRoutes(app: Express) {
         } else {
           const allReports = await getStoredReports();
           const normalizedEmail = (authUser.email || '').trim().toLowerCase();
+          // Strictly scope reports to the signed-in user (never match arbitrary ?wa= query params)
           myReports = allReports
             .filter((r) => {
               if (r.uid === authUser.uid || (r.altUid && r.altUid === authUser.uid)) return true;
@@ -321,9 +427,6 @@ export function registerQrisRoutes(app: Express) {
                 !normalizedEmail.endsWith('@smilelearningquest.local') &&
                 (r.senderEmail || '').trim().toLowerCase() === normalizedEmail
               ) {
-                return true;
-              }
-              if (queryWaNorm.length >= 8 && normalizeWaServer(r.waNumber) === queryWaNorm) {
                 return true;
               }
               return false;
@@ -379,8 +482,12 @@ export function registerQrisRoutes(app: Express) {
       const waNumber = String(req.body?.waNumber || '').trim().slice(0, 30);
       const note = String(req.body?.note || '').trim().slice(0, 160);
       const studentSlot = String(req.body?.studentSlot || `Kelas ${authUser.gradeLevel}`).trim().slice(0, 40);
-      const firebaseUid = String(req.body?.firebaseUid || '').trim().slice(0, 128);
-      const senderEmail = String(req.body?.senderEmail || authUser.email || '').trim().toLowerCase().slice(0, 128);
+      const rawBodyEmail = String(req.body?.senderEmail || '').trim().toLowerCase().slice(0, 128);
+      const authEmailLower = String(authUser.email || '').trim().toLowerCase();
+      // Only let classroom synthetic accounts supply a contact email; Google accounts stay locked to their verified email
+      const senderEmail = authEmailLower.endsWith('@smilelearningquest.local')
+        ? (rawBodyEmail || authEmailLower)
+        : authEmailLower;
       const requestedId = String(req.body?.reportId || '').trim().slice(0, 64);
 
       if (!senderName || waNumber.replace(/\D/g, '').length < 6) {
@@ -394,48 +501,66 @@ export function registerQrisRoutes(app: Express) {
       const uniqueNominal = baseNominal + extractLast3Digits(waNumber);
       const nowMs = Date.now();
       const safeRequestedId = /^[a-zA-Z0-9_-]{8,64}$/.test(requestedId) ? requestedId : '';
-      const reportId = safeRequestedId || `dana_${crypto.randomBytes(6).toString('hex')}_${nowMs}`;
-      const effectiveUid = firebaseUid || authUser.uid;
-
-      const record: TopupReportServer = {
-        id: reportId,
-        uid: effectiveUid,
-        ...(authUser.uid && authUser.uid !== effectiveUid ? { altUid: authUser.uid } : {}),
-        senderName,
-        senderEmail,
-        studentSlot,
-        waNumber,
-        note,
-        baseNominal,
-        uniqueNominal,
-        status: 'pending',
-        assignedCode: '',
-        waSent: false,
-        createdAtMs: nowMs,
-        updatedAtMs: nowMs,
-      };
-
-      const existingReports = await getStoredReports();
+      const generatedReportId = `dana_${crypto.randomBytes(6).toString('hex')}_${nowMs}`;
+      const effectiveUid = authUser.uid;
       const normWa = normalizeWaServer(waNumber);
-      const recentPending = existingReports.find((r) => {
-        if (r.status !== 'pending' || nowMs - (r.createdAtMs || 0) >= 60_000) return false;
-        if (r.uid === effectiveUid || r.uid === authUser.uid || r.altUid === authUser.uid) return true;
-        if (senderEmail && (r.senderEmail || '').trim().toLowerCase() === senderEmail) return true;
-        if (normWa.length >= 8 && normalizeWaServer(r.waNumber) === normWa) return true;
-        return false;
+
+      const outcome = await withQrisLock(async (tx) => {
+        const existingReports = await getStoredReports(tx);
+        const recentPending = existingReports.find((r) => {
+          if (r.status !== 'pending' || nowMs - (r.createdAtMs || 0) >= 60_000) return false;
+          if (r.uid === effectiveUid || r.altUid === effectiveUid) return true;
+          if (
+            senderEmail &&
+            !senderEmail.endsWith('@smilelearningquest.local') &&
+            (r.senderEmail || '').trim().toLowerCase() === senderEmail
+          ) {
+            return true;
+          }
+          if (normWa.length >= 8 && normalizeWaServer(r.waNumber) === normWa) return true;
+          return false;
+        });
+        if (recentPending) {
+          const waitSec = Math.max(1, Math.ceil((60_000 - (nowMs - (recentPending.createdAtMs || nowMs))) / 1000));
+          return { rateLimited: true as const, waitSec };
+        }
+
+        // Prevent overwriting another user's or already-processed report ID
+        const existingByRequestedId = safeRequestedId
+          ? existingReports.find((r) => r.id === safeRequestedId)
+          : undefined;
+        const reportId =
+          safeRequestedId && !existingByRequestedId ? safeRequestedId : generatedReportId;
+
+        const record: TopupReportServer = {
+          id: reportId,
+          uid: effectiveUid,
+          senderName,
+          senderEmail,
+          studentSlot,
+          waNumber,
+          note,
+          baseNominal,
+          uniqueNominal,
+          status: 'pending',
+          assignedCode: '',
+          waSent: false,
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+        };
+
+        await saveStoredReports([record, ...existingReports], tx);
+        return { rateLimited: false as const, record };
       });
-      if (recentPending) {
-        const waitSec = Math.max(1, Math.ceil((60_000 - (nowMs - (recentPending.createdAtMs || nowMs))) / 1000));
+
+      if (outcome.rateLimited) {
         return res.status(429).json({
-          error: `Permintaan verifikasi Anda baru saja dicatat. Mohon tunggu ${waitSec} detik sebelum mengirim ulang agar antrean Admin tidak menumpuk.`,
+          error: `Permintaan verifikasi Anda baru saja dicatat. Mohon tunggu ${outcome.waitSec} detik sebelum mengirim ulang agar antrean Admin tidak menumpuk.`,
         });
       }
 
-      const deduped = existingReports.filter((r) => r.id !== reportId);
-      await saveStoredReports([record, ...deduped]);
-
       res.status(201).json({
-        report: record,
+        report: outcome.record,
         masterWaNumber: settings.masterWaNumber,
         message: 'Konfirmasi transfer berhasil dikirim ke antrean Real-Time Admin.',
       });
@@ -449,6 +574,13 @@ export function registerQrisRoutes(app: Express) {
   app.post('/api/qris/redeem', requireSqlDb, requireAuth, async (req: AuthRequest, res) => {
     try {
       const authUser = req.authUser!;
+      const rateKey = `redeem:${authUser.uid}:${req.ip || 'unknown'}`;
+      if (!checkRedeemRateLimit(rateKey)) {
+        return res.status(429).json({
+          error: 'Terlalu banyak percobaan kode aktivasi. Mohon tunggu 5 menit lalu coba lagi.',
+        });
+      }
+
       const rawCode = String(req.body?.code || '').trim().toUpperCase();
       if (!/^SML-[A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{3}$/.test(rawCode)) {
         return res.status(400).json({
@@ -456,72 +588,98 @@ export function registerQrisRoutes(app: Express) {
         });
       }
 
-      const [freshUser] = await db.select().from(users).where(eq(users.id, authUser.id)).limit(1);
-      if (!freshUser) {
-        return res.status(404).json({ error: 'Akun pemain tidak ditemukan.' });
-      }
-      if ((freshUser.unlockedAccessories || []).includes('premium:level_4_10')) {
-        return res.json({
-          message: 'Akses penuh Level 4–10 sudah aktif permanen pada akun Anda!',
-          user: sanitizeUser(freshUser),
-        });
-      }
+      const redeemResult = await withQrisLock(async (tx) => {
+        const [freshUser] = await tx.select().from(users).where(eq(users.id, authUser.id)).limit(1);
+        if (!freshUser) {
+          return { status: 404 as const, body: { error: 'Akun pemain tidak ditemukan.' } };
+        }
+        if ((freshUser.unlockedAccessories || []).includes('premium:level_4_10')) {
+          return {
+            status: 200 as const,
+            body: {
+              message: 'Akses penuh Level 4–10 sudah aktif permanen pada akun Anda!',
+              user: sanitizeUser(freshUser),
+            },
+          };
+        }
 
-      // Check & update PostgreSQL code store
-      const codes = await getStoredCodes();
-      const idx = codes.findIndex((c) => c.code === rawCode);
-      if (idx === -1) {
-        return res.status(404).json({
-          error: 'Kode aktivasi tidak ditemukan. Pastikan penulisan SML-XXX-XXX-XXX sudah benar.',
-        });
-      }
-      if (codes[idx].status === 'active') {
-        return res.status(409).json({
-          error: 'Kode aktivasi ini sudah pernah digunakan sebelumnya.',
-        });
-      }
+        // Check & update PostgreSQL code store atomically inside advisory lock
+        const codes = await getStoredCodes(tx);
+        const idx = codes.findIndex((c) => c.code === rawCode);
+        if (idx === -1) {
+          return {
+            status: 404 as const,
+            body: {
+              error: 'Kode aktivasi tidak ditemukan. Pastikan penulisan SML-XXX-XXX-XXX sudah benar.',
+            },
+          };
+        }
+        if (codes[idx].status === 'active') {
+          return {
+            status: 409 as const,
+            body: {
+              error: 'Kode aktivasi ini sudah pernah digunakan sebelumnya.',
+            },
+          };
+        }
+        const boundEmail = (codes[idx].redeemedByEmail || '').trim().toLowerCase();
+        const callerEmail = (authUser.email || '').trim().toLowerCase();
+        if (codes[idx].status === 'assigned' && boundEmail && boundEmail !== callerEmail) {
+          return {
+            status: 403 as const,
+            body: {
+              error: 'Kode aktivasi ini sudah dialokasikan untuk akun pembeli lain.',
+            },
+          };
+        }
 
-      const nowMs = Date.now();
-      const linkedReportId = codes[idx].reportId || '';
-      codes[idx] = {
-        ...codes[idx],
-        status: 'active',
-        redeemedByUid: authUser.uid,
-        redeemedByEmail: authUser.email,
-        updatedAtMs: nowMs,
-      };
-      await saveStoredCodes(codes);
+        const nowMs = Date.now();
+        const linkedReportId = codes[idx].reportId || '';
+        codes[idx] = {
+          ...codes[idx],
+          status: 'active',
+          redeemedByUid: authUser.uid,
+          redeemedByEmail: authUser.email,
+          updatedAtMs: nowMs,
+        };
+        await saveStoredCodes(codes, tx);
 
-      // Also mark matching report active in PG
-      const reports = await getStoredReports();
-      const nextReports = reports.map((r) =>
-        r.assignedCode === rawCode || (linkedReportId && r.id === linkedReportId)
-          ? { ...r, status: 'active' as const, updatedAtMs: nowMs }
-          : r,
-      );
-      await saveStoredReports(nextReports);
+        // Also mark matching report active in PG
+        const reports = await getStoredReports(tx);
+        const nextReports = reports.map((r) =>
+          r.assignedCode === rawCode || (linkedReportId && r.id === linkedReportId)
+            ? { ...r, status: 'active' as const, updatedAtMs: nowMs }
+            : r,
+        );
+        await saveStoredReports(nextReports, tx);
 
-      const nextUnlocked = Array.from(
-        new Set([...(freshUser.unlockedAccessories || ['none', 'backpack', 'glasses']), 'premium:level_4_10']),
-      );
-      const [updatedUser] = await db
-        .update(users)
-        .set({ unlockedAccessories: nextUnlocked, lastActiveAt: new Date() })
-        .where(eq(users.id, authUser.id))
-        .returning();
+        const nextUnlocked = Array.from(
+          new Set([...(freshUser.unlockedAccessories || ['none', 'backpack', 'glasses']), 'premium:level_4_10']),
+        );
+        const [updatedUser] = await tx
+          .update(users)
+          .set({ unlockedAccessories: nextUnlocked, lastActiveAt: new Date() })
+          .where(eq(users.id, authUser.id))
+          .returning();
 
-      res.json({
-        message: 'Selamat! Akses permanen Level 4 sampai Level 10 berhasil dibuka.',
-        activatedCode: rawCode,
-        user: sanitizeUser(updatedUser),
+        return {
+          status: 200 as const,
+          body: {
+            message: 'Selamat! Akses permanen Level 4 sampai Level 10 berhasil dibuka.',
+            activatedCode: rawCode,
+            user: sanitizeUser(updatedUser),
+          },
+        };
       });
+
+      return res.status(redeemResult.status).json(redeemResult.body);
     } catch (err) {
       console.error('POST /api/qris/redeem error:', err);
       res.status(500).json({ error: 'Gagal memvalidasi kode aktivasi.' });
     }
   });
 
-  // Sync unlock into PostgreSQL when Google-signed-in user redeemed directly via Firestore transaction
+  // Sync unlock into PostgreSQL ONLY after verifying ownership against Firestore user_unlocks or an active PG record
   app.post('/api/qris/sync-unlock', requireSqlDb, requireAuth, async (req: AuthRequest, res) => {
     try {
       const authUser = req.authUser!;
@@ -530,10 +688,47 @@ export function registerQrisRoutes(app: Express) {
         return res.status(400).json({ error: 'Kode aktivasi tidak valid.' });
       }
 
+      const authHeader = req.headers.authorization || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const providedIdToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+      const firebaseToken = isLikelyFirebaseJwt(bearerToken) ? bearerToken : providedIdToken;
+
       const codes = await getStoredCodes();
       const idx = codes.findIndex((c) => c.code === rawCode);
       if (idx !== -1 && codes[idx].status === 'active' && codes[idx].redeemedByUid && codes[idx].redeemedByUid !== authUser.uid) {
         return res.status(409).json({ error: 'Kode aktivasi ini sudah digunakan oleh akun lain.' });
+      }
+      const boundEmail = idx !== -1 ? (codes[idx].redeemedByEmail || '').trim().toLowerCase() : '';
+      const callerEmail = (authUser.email || '').trim().toLowerCase();
+      if (idx !== -1 && codes[idx].status === 'assigned' && boundEmail && boundEmail !== callerEmail) {
+        return res.status(403).json({ error: 'Kode aktivasi ini sudah dialokasikan untuk akun pembeli lain.' });
+      }
+
+      // Always verify against Firestore user_unlocks/{uid} unless PG already holds this code redeemed by this user
+      const alreadyOwnedInPg =
+        idx !== -1 && codes[idx].status === 'active' && codes[idx].redeemedByUid === authUser.uid;
+      if (!alreadyOwnedInPg) {
+        if (!firebaseToken) {
+          return res.status(403).json({
+            error: 'Verifikasi Firebase diperlukan untuk menyinkronkan kode aktivasi.',
+          });
+        }
+        let verifiedUid = authUser.uid;
+        try {
+          const decoded = await adminAuth.verifyIdToken(firebaseToken);
+          verifiedUid = decoded.uid;
+          if (verifiedUid !== authUser.uid) {
+            return res.status(403).json({ error: 'Token Firebase tidak cocok dengan akun yang sedang masuk.' });
+          }
+        } catch {
+          return res.status(401).json({ error: 'Token Firebase tidak valid atau kedaluwarsa.' });
+        }
+        const firestoreVerified = await verifyFirestoreUserUnlock(firebaseToken, verifiedUid, rawCode);
+        if (!firestoreVerified) {
+          return res.status(403).json({
+            error: 'Status aktivasi kode belum terverifikasi di server Firestore.',
+          });
+        }
       }
 
       const [freshUser] = await db.select().from(users).where(eq(users.id, authUser.id)).limit(1);
@@ -562,7 +757,7 @@ export function registerQrisRoutes(app: Express) {
         codes.unshift({
           code: rawCode,
           nominal: 30000,
-          label: 'Aktivasi Firestore',
+          label: 'Aktivasi Firestore Terverifikasi',
           status: 'active',
           assignedToName: authUser.displayName,
           assignedToWa: '',
@@ -628,6 +823,12 @@ export function registerQrisRoutes(app: Express) {
       }
       if (qrisImageDataUrl.length > 350000) {
         return res.status(400).json({ error: 'Ukuran gambar QRIS terlalu besar (maksimal ~340KB).' });
+      }
+      if (
+        qrisImageDataUrl &&
+        !/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(qrisImageDataUrl)
+      ) {
+        return res.status(400).json({ error: 'Format gambar QRIS harus berupa PNG, JPG, atau WebP.' });
       }
 
       const nextSettings: QrisSettingsServer = {
@@ -699,35 +900,18 @@ export function registerQrisRoutes(app: Express) {
   // Admin: Sync codes created directly on Firestore client or update PG mirror (merge, never overwrite)
   app.post('/api/admin/qris/sync-mirror', requireSqlDb, requireAuth, requireRole('admin'), async (req, res) => {
     try {
-      const LEGACY_CUTOFF_MS = 1797084720000;
-      const REVOKED_REP_IDS = new Set([
-        'dana_19vr14wb_1797082759603',
-        'dana_qb2qqqg0_1797081748854',
-        'dana_yfj8wdtq_1797080060973',
-        'dana_epu7kyvm_1797080057071',
-        'dana_g0ddel7h_1797080056436',
-        'dana_5zj9oc31_1797079804731',
-      ]);
       let currentCodes = await getStoredCodes();
       if (Array.isArray(req.body?.codes)) {
-        const incomingCodes = (req.body.codes as TopupCodeServer[]).filter((c) => {
-          const isTappi =
-            c.redeemedByUid === 'chbSC5JiYWP19lNMWiYrObsSPFD2' ||
-            (c.redeemedByEmail || '').trim().toLowerCase() === 'tappitandi12@admin.smk.belajar.id' ||
-            (c.reportId && REVOKED_REP_IDS.has(c.reportId));
-          return !(isTappi && (c.updatedAtMs || 0) < LEGACY_CUTOFF_MS);
-        });
+        const incomingCodes = (req.body.codes as TopupCodeServer[]).filter(
+          (c) => c && typeof c.code === 'string' && c.code.length >= 8 && c.code.length <= 32,
+        );
         currentCodes = mergeServerCodes(currentCodes, incomingCodes);
         await saveStoredCodes(currentCodes);
       }
       if (Array.isArray(req.body?.reports)) {
-        const incomingReports = (req.body.reports as TopupReportServer[]).filter((r) => {
-          if (REVOKED_REP_IDS.has(r.id)) return false;
-          const isTappi =
-            r.uid === 'chbSC5JiYWP19lNMWiYrObsSPFD2' ||
-            (r.senderEmail || '').trim().toLowerCase() === 'tappitandi12@admin.smk.belajar.id';
-          return !(isTappi && (r.createdAtMs || 0) < LEGACY_CUTOFF_MS);
-        });
+        const incomingReports = (req.body.reports as TopupReportServer[]).filter(
+          (r) => r && typeof r.id === 'string' && r.id.length >= 4 && r.id.length <= 64,
+        );
         const currentReports = await getStoredReports();
         const mergedReports = mergeServerReports(
           currentReports,
@@ -916,12 +1100,16 @@ export function registerQrisRoutes(app: Express) {
         return res.status(400).json({ error: 'Target akun atau kode yang akan dibatalkan diperlukan.' });
       }
 
-      // 1. Remove 'premium:level_4_10' from matching PG users
-      const allUsers = await db.select().from(users);
-      for (const u of allUsers) {
-        const emailMatches = targetEmail && (u.email || '').trim().toLowerCase() === targetEmail;
-        const uidMatches = targetUid && u.uid === targetUid;
-        if (uidMatches || emailMatches) {
+      // 1. Remove 'premium:level_4_10' from matching PG users via targeted query
+      const userConds = [];
+      if (targetUid) userConds.push(eq(users.uid, targetUid));
+      if (targetEmail) userConds.push(eq(users.email, targetEmail));
+      if (userConds.length > 0) {
+        const matchedUsers = await db
+          .select()
+          .from(users)
+          .where(userConds.length === 1 ? userConds[0] : or(...userConds));
+        for (const u of matchedUsers) {
           const nextAcc = (u.unlockedAccessories || []).filter((acc) => acc !== 'premium:level_4_10');
           await db
             .update(users)

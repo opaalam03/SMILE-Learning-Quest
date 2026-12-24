@@ -25,10 +25,8 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerifiedEmail() && (
-        request.auth.token.email.lower() == 'opa.alam03@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isVerifiedEmail() &&
+        request.auth.token.email.lower() == 'opa.alam03@gmail.com';
     }
 
     function isValidId(id) {
@@ -92,6 +90,11 @@ service cloud.firestore {
     function isValidCodeRedemption(codeId) {
       return isVerifiedEmail() &&
         resource.data.status in ['unused', 'assigned'] &&
+        (
+          resource.data.status == 'unused' ||
+          resource.data.redeemedByEmail == '' ||
+          resource.data.redeemedByEmail.lower() == request.auth.token.email.lower()
+        ) &&
         request.resource.data.status == 'active' &&
         request.resource.data.code == codeId &&
         request.resource.data.redeemedByUid == request.auth.uid &&
@@ -306,7 +309,7 @@ service cloud.firestore {
         data.xp is int && data.xp >= 0 && data.xp <= 10000000 &&
         data.coins is int && data.coins >= 0 && data.coins <= 10000000 &&
         data.level is int && data.level >= 1 && data.level <= 20 &&
-        data.hearts is int && data.hearts >= 0 && data.hearts <= 20 &&
+        data.hearts is number && data.hearts >= 0 && data.hearts <= 20 &&
         data.collectedKeys is list && data.collectedKeys.size() <= 30 &&
         data.badges is list && data.badges.size() <= 50 &&
         data.unlockedAccessories is list && data.unlockedAccessories.size() <= 30 &&

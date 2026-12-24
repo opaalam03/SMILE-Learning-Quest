@@ -192,10 +192,10 @@ export class SmileQuestMultiplayerServer {
       });
     });
 
-    // Periodic bridge sync between ais-dev / ais-pre / HTTP fallback clients
+    // Periodic bridge sync between ais-dev / ais-pre / HTTP fallback clients (reduced DB load)
     this.syncTimer = setInterval(() => {
       void this.tickBridge();
-    }, 450);
+    }, 1200);
   }
 
   private async pushPlayerToBridge(
@@ -229,7 +229,7 @@ export class SmileQuestMultiplayerServer {
         }
       }
 
-      // Poll every 450ms when local WS clients exist, or every ~2.25s when idle
+      // Poll every 1200ms when local WS clients exist, or every ~6s when idle
       if (this.clientsByUserId.size === 0 && this.idleTickCounter % 5 !== 0) {
         return;
       }
@@ -600,14 +600,12 @@ export class SmileQuestMultiplayerServer {
 
     if (type === 'player:sync_stats') {
       const nextXp = Number(msg.xp);
-      const nextLevel = Number(msg.level);
       let changed = false;
-      if (Number.isFinite(nextXp) && nextXp >= 0 && nextXp !== player.xp) {
+      // Accept only reasonable monotonic XP increments and derive level strictly from XP
+      if (Number.isFinite(nextXp) && nextXp >= player.xp && nextXp - player.xp <= 400 && nextXp !== player.xp) {
         player.xp = Math.round(nextXp);
-        changed = true;
-      }
-      if (Number.isFinite(nextLevel) && nextLevel >= 1 && nextLevel <= 10 && nextLevel !== player.level) {
-        player.level = Math.round(nextLevel);
+        const derivedLevel = Math.min(10, Math.max(1, Math.floor(player.xp / 150) + 1));
+        player.level = derivedLevel;
         changed = true;
       }
       if (changed) {
@@ -676,7 +674,14 @@ export class SmileQuestMultiplayerServer {
       if (player.partyCode) {
         this.leaveParty(player.userId, player.partyCode);
       }
-      const code = `TIM-${Math.floor(100 + Math.random() * 900)}`;
+      let code = `TIM-${Math.floor(100 + Math.random() * 900)}`;
+      for (let attempt = 0; attempt < 30 && this.parties.has(code); attempt++) {
+        code = `TIM-${Math.floor(100 + Math.random() * 900)}`;
+      }
+      if (this.parties.has(code)) {
+        session.ws.send(JSON.stringify({ type: 'error', message: 'Semua kode kelompok sedang penuh, coba sebentar lagi.' }));
+        return;
+      }
       const party = { code, islandSlug: session.islandSlug, memberIds: [player.userId] };
       this.parties.set(code, party);
       player.partyCode = code;

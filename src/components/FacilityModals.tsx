@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -62,14 +62,27 @@ export function PlaygroundModal({ soundEnabled, onClose }: PlaygroundModalProps)
   const [activeRideId, setActiveRideId] = useState<string | null>(null);
   const [rideCount, setRideCount] = useState<Record<string, number>>({});
   const [riding, setRiding] = useState(false);
+  const rideTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rideTimerRef.current !== null) {
+        window.clearTimeout(rideTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeRide = PLAYGROUND_RIDES.find((r) => r.id === activeRideId) ?? PLAYGROUND_RIDES[0];
   const totalRides = Object.values(rideCount).reduce((a, b) => a + b, 0);
 
   const handlePlayRide = (rideId: string) => {
+    if (rideTimerRef.current !== null) {
+      window.clearTimeout(rideTimerRef.current);
+    }
     setActiveRideId(rideId);
     setRiding(true);
-    setTimeout(() => {
+    rideTimerRef.current = window.setTimeout(() => {
+      rideTimerRef.current = null;
       setRiding(false);
       setRideCount((prev) => ({ ...prev, [rideId]: (prev[rideId] || 0) + 1 }));
       if (soundEnabled) playSuccessSound(soundEnabled);

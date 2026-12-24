@@ -1,4 +1,5 @@
 import { ArrowRight, BookOpen, Compass, HeartHandshake, ShieldCheck, Users } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallUI';
 
 interface LandingPageProps {
   onStartLogin: () => void;
@@ -163,6 +164,7 @@ export function LandingPage({ onStartLogin }: LandingPageProps) {
                 >
                   Jelajahi Peta Level 1–10
                 </a>
+                <PWAInstallButton />
               </div>
 
               <div className="grid grid-cols-3 gap-4 border-t border-slate-200 pt-6">

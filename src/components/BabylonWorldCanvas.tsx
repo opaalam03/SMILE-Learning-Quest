@@ -63,6 +63,7 @@ interface BabylonWorldCanvasProps {
   onRadarUpdate?: (snapshot: IslandRadarSnapshot) => void;
   completedKinds?: string[];
   soundEnabled?: boolean;
+  lowGraphics?: boolean;
   hornSignal?: number;
   dismountSignal: number;
   respawnSignal: number;
@@ -91,6 +92,7 @@ export function BabylonWorldCanvas({
   onRadarUpdate,
   completedKinds = [],
   soundEnabled = true,
+  lowGraphics = false,
   hornSignal = 0,
   dismountSignal,
   respawnSignal,
@@ -101,12 +103,22 @@ export function BabylonWorldCanvas({
   isModalOpen,
 }: BabylonWorldCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<Engine | null>(null);
+  const lowGraphicsRef = useRef<boolean>(lowGraphics);
+  lowGraphicsRef.current = lowGraphics;
   const [webglError, setWebglError] = useState<string | null>(null);
   const [showActionButtons, setShowActionButtons] = useState(false);
   const [isCompactLandscape, setIsCompactLandscape] = useState(false);
   const [touchSprint, setTouchSprint] = useState(false);
   const [joystickKnob, setJoystickKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [joystickActive, setJoystickActive] = useState(false);
+  const [showCameraHint, setShowCameraHint] = useState(true);
+
+  useEffect(() => {
+    setShowCameraHint(true);
+    const timer = window.setTimeout(() => setShowCameraHint(false), 5500);
+    return () => window.clearTimeout(timer);
+  }, [islandSlug]);
 
   // Keep dynamic player props in refs so picking up coins/keys or gaining XP NEVER rebuilds the 3D scene
   const myAvatarRef = useRef<AvatarConfig | null>(myAvatar);
@@ -183,13 +195,47 @@ export function BabylonWorldCanvas({
   const touchJumpRef = useRef(false);
   const touchInteractRef = useRef(false);
 
+  const [viewportInset, setViewportInset] = useState({ bottom: 0, left: 0, right: 0 });
+
   useEffect(() => {
+    let timerId: number | null = null;
     const updateViewport = () => {
-      setIsCompactLandscape(window.innerHeight <= 520 && window.innerWidth > window.innerHeight);
+      const vv = window.visualViewport;
+      const vw = vv ? vv.width : window.innerWidth;
+      const vh = vv ? vv.height : window.innerHeight;
+      setIsCompactLandscape(vh <= 560 && vw > vh);
+
+      if (vv) {
+        const bottom = Math.max(0, Math.round(window.innerHeight - (vv.offsetTop + vv.height)));
+        const left = Math.max(0, Math.round(vv.offsetLeft));
+        const right = Math.max(0, Math.round(window.innerWidth - (vv.offsetLeft + vv.width)));
+        setViewportInset({ bottom, left, right });
+      } else {
+        setViewportInset({ bottom: 0, left: 0, right: 0 });
+      }
     };
+    const scheduleUpdate = () => {
+      updateViewport();
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(updateViewport, 220);
+    };
+
     updateViewport();
-    window.addEventListener('resize', updateViewport);
-    return () => window.removeEventListener('resize', updateViewport);
+    window.addEventListener('resize', scheduleUpdate);
+    window.addEventListener('orientationchange', scheduleUpdate);
+    document.addEventListener('fullscreenchange', scheduleUpdate);
+    document.addEventListener('webkitfullscreenchange', scheduleUpdate);
+    window.visualViewport?.addEventListener('resize', scheduleUpdate);
+    window.visualViewport?.addEventListener('scroll', scheduleUpdate);
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      window.removeEventListener('resize', scheduleUpdate);
+      window.removeEventListener('orientationchange', scheduleUpdate);
+      document.removeEventListener('fullscreenchange', scheduleUpdate);
+      document.removeEventListener('webkitfullscreenchange', scheduleUpdate);
+      window.visualViewport?.removeEventListener('resize', scheduleUpdate);
+      window.visualViewport?.removeEventListener('scroll', scheduleUpdate);
+    };
   }, []);
 
   useEffect(() => {
@@ -279,6 +325,8 @@ export function BabylonWorldCanvas({
     let engine: Engine;
     try {
       engine = new Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
+      engine.setHardwareScalingLevel(lowGraphicsRef.current ? 1.5 : 1.0);
+      engineRef.current = engine;
     } catch {
       setWebglError('Perangkat ini belum mendukung akselerasi WebGL 3D.');
       return;
@@ -840,9 +888,9 @@ export function BabylonWorldCanvas({
         if (h.kind === 'coin' || h.kind === 'key' || h.kind === 'trash' || h.kind === 'maze_coin') continue;
         if (h.kind === 'vehicle' && activeVehicle?.id === h.vehicleId) continue;
 
-        const d = Vector3.Distance(
-          new Vector3(myRig.root.position.x, 0, myRig.root.position.z),
-          new Vector3(h.position.x, 0, h.position.z),
+        const d = Math.hypot(
+          myRig.root.position.x - h.position.x,
+          myRig.root.position.z - h.position.z,
         );
         const vertDiff = Math.abs(myRig.root.position.y - h.position.y);
         if ((h.kind === 'tuan_guru' || h.position.y > 0.6) && vertDiff > 2.4) continue;
@@ -946,10 +994,18 @@ export function BabylonWorldCanvas({
       teleportFnRef.current = null;
       hornFnRef.current = null;
       onVehicleChangeRef.current(null);
+      engineRef.current = null;
       scene.dispose();
       engine.dispose();
     };
   }, [islandSlug]);
+
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (engine) {
+      engine.setHardwareScalingLevel(lowGraphics ? 1.5 : 1.0);
+    }
+  }, [lowGraphics]);
 
   const updateJoystickFromPointer = (clientX: number, clientY: number) => {
     if (!dpadOriginRef.current) return;
@@ -1021,7 +1077,13 @@ export function BabylonWorldCanvas({
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-sky-200 select-none">
-      <canvas ref={canvasRef} className="w-full h-full block outline-none touch-none" />
+      <canvas
+        ref={canvasRef}
+        onPointerDown={() => {
+          if (showCameraHint) setShowCameraHint(false);
+        }}
+        className="w-full h-full block outline-none touch-none"
+      />
 
       {webglError && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-900/90 p-6 text-center text-white">
@@ -1034,49 +1096,72 @@ export function BabylonWorldCanvas({
 
       {!isModalOpen && (
         <>
-          {/* Single Circular Virtual Analog Joystick (Always Visible) */}
+          {showCameraHint && (
+            <div
+              className="pointer-events-none fixed left-1/2 z-[34] -translate-x-1/2 whitespace-nowrap rounded-full border border-white/20 bg-slate-900/65 px-3 py-1 text-[11px] font-semibold text-white/95 shadow-lg backdrop-blur-md"
+              style={
+                isCompactLandscape
+                  ? { top: 'max(3.5rem, calc(env(safe-area-inset-top, 0px) + 3.1rem))' }
+                  : {
+                      bottom: `max(${Math.round(viewportInset.bottom + 88)}px, calc(env(safe-area-inset-bottom, 0px) + 5rem))`,
+                    }
+              }
+            >
+              {islandSlug === 'english-island'
+                ? 'Drag empty space to orbit camera'
+                : 'Geser area kosong untuk putar kamera'}
+            </div>
+          )}
+
+          {/* Single Circular Virtual Analog Joystick (Always Visible & Pinned Inside Visible Viewport) */}
           <div
             onPointerDown={handleJoystickDown}
             onPointerMove={handleJoystickMove}
             onPointerUp={handleJoystickEnd}
             onPointerCancel={handleJoystickEnd}
             onLostPointerCapture={handleJoystickEnd}
-            className={`absolute z-20 flex items-center justify-center rounded-full touch-none select-none border border-white/30 bg-slate-900/40 shadow-2xl backdrop-blur-md cursor-grab active:cursor-grabbing ${
-              isCompactLandscape
-                ? 'bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-[max(0.5rem,env(safe-area-inset-left))] h-26 w-26'
-                : 'bottom-[max(1.8rem,calc(env(safe-area-inset-bottom)+1.5rem))] left-[max(0.75rem,env(safe-area-inset-left))] h-28 w-28 sm:h-36 sm:w-36'
+            className={`fixed z-[35] flex items-center justify-center rounded-full touch-none select-none border border-white/35 bg-slate-900/45 shadow-2xl backdrop-blur-md cursor-grab active:cursor-grabbing ${
+              isCompactLandscape ? 'h-24 w-24' : 'h-28 w-28 sm:h-32 sm:w-32'
             }`}
+            style={{
+              bottom: isCompactLandscape
+                ? `max(${viewportInset.bottom + 14}px, calc(env(safe-area-inset-bottom, 0px) + 0.85rem))`
+                : `max(${viewportInset.bottom + 24}px, calc(env(safe-area-inset-bottom, 0px) + 1.4rem))`,
+              left: isCompactLandscape
+                ? `max(${viewportInset.left + 16}px, calc(env(safe-area-inset-left, 0px) + 1rem))`
+                : `max(${viewportInset.left + 14}px, calc(env(safe-area-inset-left, 0px) + 0.85rem))`,
+            }}
             aria-label={islandSlug === 'english-island' ? 'Analog Joystick' : 'Analog Arah Gerak'}
           >
             {/* Subtle inner guide ring */}
-            <div className="pointer-events-none absolute inset-3 rounded-full border border-white/15 bg-slate-950/25" />
+            <div className="pointer-events-none absolute inset-2.5 rounded-full border border-white/15 bg-slate-950/25" />
 
             {/* Subtle 4-way directional ticks */}
             <ArrowUp
               className={`pointer-events-none absolute top-1.5 h-3 w-3 transition-colors ${
-                joystickKnob.y < -8 ? 'text-yellow-300' : 'text-white/45'
+                joystickKnob.y < -8 ? 'text-yellow-300' : 'text-white/50'
               }`}
             />
             <ArrowDown
               className={`pointer-events-none absolute bottom-1.5 h-3 w-3 transition-colors ${
-                joystickKnob.y > 8 ? 'text-yellow-300' : 'text-white/45'
+                joystickKnob.y > 8 ? 'text-yellow-300' : 'text-white/50'
               }`}
             />
             <ArrowLeft
               className={`pointer-events-none absolute left-1.5 h-3 w-3 transition-colors ${
-                joystickKnob.x < -8 ? 'text-yellow-300' : 'text-white/45'
+                joystickKnob.x < -8 ? 'text-yellow-300' : 'text-white/50'
               }`}
             />
             <ArrowRight
               className={`pointer-events-none absolute right-1.5 h-3 w-3 transition-colors ${
-                joystickKnob.x > 8 ? 'text-yellow-300' : 'text-white/45'
+                joystickKnob.x > 8 ? 'text-yellow-300' : 'text-white/50'
               }`}
             />
 
             {/* Movable analog thumb knob */}
             <div
               className={`pointer-events-none flex items-center justify-center rounded-full border-2 ${
-                isCompactLandscape ? 'h-11 w-11' : 'h-12 w-12 sm:h-14 sm:w-14'
+                isCompactLandscape ? 'h-10 w-10' : 'h-12 w-12 sm:h-13 sm:w-13'
               } ${
                 joystickActive
                   ? 'transition-none border-yellow-100 bg-gradient-to-br from-yellow-300 to-amber-500 shadow-[0_0_18px_rgba(250,204,21,0.65)]'
@@ -1094,16 +1179,20 @@ export function BabylonWorldCanvas({
             </div>
           </div>
 
-          {/* Right-side Collapsible Action Buttons: Aksi, Lari, Lompat */}
+          {/* Right-side Collapsible Action Buttons: Aksi, Lari, Lompat (Always Pinned Inside Visible Viewport) */}
           <div
-            className={`absolute z-20 flex flex-col items-end gap-2 touch-none select-none ${
-              isCompactLandscape
-                ? 'bottom-[max(0.5rem,env(safe-area-inset-bottom))] right-[max(0.5rem,env(safe-area-inset-right))]'
-                : 'bottom-[max(1.8rem,calc(env(safe-area-inset-bottom)+1.5rem))] right-[max(0.75rem,env(safe-area-inset-right))]'
-            }`}
+            className="fixed z-[35] flex flex-col items-end gap-2 touch-none select-none"
+            style={{
+              bottom: isCompactLandscape
+                ? `max(${viewportInset.bottom + 14}px, calc(env(safe-area-inset-bottom, 0px) + 0.85rem))`
+                : `max(${viewportInset.bottom + 24}px, calc(env(safe-area-inset-bottom, 0px) + 1.4rem))`,
+              right: isCompactLandscape
+                ? `max(${viewportInset.right + 16}px, calc(env(safe-area-inset-right, 0px) + 1rem))`
+                : `max(${viewportInset.right + 14}px, calc(env(safe-area-inset-right, 0px) + 0.85rem))`,
+            }}
           >
             {showActionButtons && (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onPointerDown={(e) => {
@@ -1111,7 +1200,7 @@ export function BabylonWorldCanvas({
                     touchInteractRef.current = true;
                   }}
                   className={`flex flex-col items-center justify-center rounded-2xl bg-blue-600 font-extrabold text-white shadow-lg ring-2 ring-white/50 backdrop-blur-md active:scale-95 cursor-pointer ${
-                    isCompactLandscape ? 'h-12 w-12 text-[10px]' : 'h-13 w-13 sm:h-14 sm:w-14 text-[10px] sm:text-[11px]'
+                    isCompactLandscape ? 'h-11 w-11 text-[9px]' : 'h-13 w-13 sm:h-14 sm:w-14 text-[10px] sm:text-[11px]'
                   }`}
                 >
                   <Hand className="h-4 w-4" />
@@ -1122,7 +1211,7 @@ export function BabylonWorldCanvas({
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => setTouchSprint((v) => !v)}
                   className={`flex flex-col items-center justify-center rounded-2xl font-extrabold shadow-lg ring-2 backdrop-blur-md active:scale-95 cursor-pointer ${
-                    isCompactLandscape ? 'h-12 w-12 text-[10px]' : 'h-13 w-13 sm:h-14 sm:w-14 text-[10px] sm:text-[11px]'
+                    isCompactLandscape ? 'h-11 w-11 text-[9px]' : 'h-13 w-13 sm:h-14 sm:w-14 text-[10px] sm:text-[11px]'
                   } ${
                     touchSprint
                       ? 'bg-emerald-500 text-slate-950 ring-emerald-200'
@@ -1139,7 +1228,7 @@ export function BabylonWorldCanvas({
                     touchJumpRef.current = true;
                   }}
                   className={`flex flex-col items-center justify-center rounded-2xl bg-yellow-400 font-extrabold text-slate-950 shadow-lg ring-2 ring-white/60 backdrop-blur-md active:scale-95 cursor-pointer ${
-                    isCompactLandscape ? 'h-12 w-12 text-[10px]' : 'h-13 w-13 sm:h-14 sm:w-14 text-[10px] sm:text-[11px]'
+                    isCompactLandscape ? 'h-11 w-11 text-[9px]' : 'h-13 w-13 sm:h-14 sm:w-14 text-[10px] sm:text-[11px]'
                   }`}
                 >
                   <ArrowUp className="h-4 w-4 sm:h-5 sm:w-5" />

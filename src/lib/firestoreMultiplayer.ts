@@ -849,7 +849,7 @@ export async function saveFirestorePlayerSave(
     xp: Math.round(clamp(user.xp, 0, 10000000)),
     coins: Math.round(clamp(user.coins, 0, 10000000)),
     level: Math.round(clamp(user.level, 1, 20)),
-    hearts: Math.round(clamp(user.hearts, 0, 20)),
+    hearts: Math.round(clamp(user.hearts, 0, 20) * 2) / 2,
     collectedKeys: Array.isArray(user.collectedKeys)
       ? user.collectedKeys.slice(0, 30).map((v) => String(v).slice(0, 40))
       : [],
