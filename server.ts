@@ -18,6 +18,9 @@ async function startServer() {
   httpServer.on('request', app);
 
   if (process.env.NODE_ENV !== 'production') {
+    app.get('/@vite-plugin-pwa/pwa-entry-point-loaded', (_req, res) => {
+      res.type('application/javascript').send('export default function registerDevSW() {}\n');
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       plugins: [
@@ -30,6 +33,14 @@ async function startServer() {
                   .replace(
                     'transport.connect(createHMRHandler(handleMessage));',
                     '/* HMR disabled */',
+                  )
+                  .replace(
+                    'else throw new SendBeforeConnectError("send was called before connect");',
+                    'else return;',
+                  )
+                  .replace(
+                    'else throw new SendBeforeConnectError("invoke was called before connect");',
+                    'else return undefined;',
                   )
                   .replace('wsTransport.send(data);', '/* HMR disabled */'),
                 map: null,

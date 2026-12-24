@@ -211,7 +211,7 @@ export default function App() {
     <BackgroundMusicProvider>
       <OfflineIndicator />
       {activeContent}
-      {screen !== 'play' && <BackgroundMusicFloatingControl />}
+      {screen !== 'play' && screen !== 'landing' && <BackgroundMusicFloatingControl />}
     </BackgroundMusicProvider>
   );
 }

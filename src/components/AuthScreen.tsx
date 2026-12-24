@@ -25,6 +25,7 @@ async function buildFirebaseFallbackUser(
   targetRole: 'student' | 'admin',
   gradeLevel: 7 | 8 | 9,
   overrideDisplayName?: string,
+  overrideSchoolName?: string,
 ): Promise<UserProfile> {
   const email = (fbUser.email || '').trim();
   const isOwnerEmail = Boolean(fbUser.emailVerified && email.toLowerCase() === OWNER_ADMIN_EMAIL);
@@ -74,6 +75,7 @@ async function buildFirebaseFallbackUser(
     displayName: cleanName,
     role: isAdmin ? 'admin' : 'student',
     schoolId: null,
+    schoolName: overrideSchoolName?.trim().slice(0, 80) || null,
     classId: null,
     gradeLevel,
     religion: 'Islam',
@@ -153,6 +155,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
   const [mode, setMode] = useState<'register' | 'login' | 'forgot'>('login');
   const [gradeLevel, setGradeLevel] = useState<7 | 8 | 9>(7);
   const [displayName, setDisplayName] = useState('');
+  const [schoolName, setSchoolName] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -199,10 +202,14 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
     customName?: string,
   ) => {
     const cleanCustomName = customName?.trim();
+    const cleanSchoolName = schoolName.trim().slice(0, 80);
     const syncPayload = {
       gradeLevel: targetRole === 'student' && mode === 'register' ? gradeLevel : undefined,
       role: targetRole,
       ...(cleanCustomName && cleanCustomName.length >= 2 ? { displayName: cleanCustomName } : {}),
+      ...(targetRole === 'student' && mode === 'register' && cleanSchoolName
+        ? { schoolName: cleanSchoolName }
+        : {}),
     };
 
     const runSync = async (forceRefresh: boolean) => {
@@ -255,8 +262,16 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
         targetRole,
         gradeLevel,
         customName,
+        mode === 'register' ? schoolName : undefined,
       );
-      onAuthenticated(fallbackUser, null, null, mode === 'register');
+      onAuthenticated(
+        fallbackUser,
+        fallbackUser.schoolName
+          ? { id: 0, code: 'CUSTOM', name: fallbackUser.schoolName, city: '' }
+          : null,
+        null,
+        mode === 'register',
+      );
     }
   };
 
@@ -367,6 +382,8 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
             role,
             gradeLevel,
             displayName: displayName.trim(),
+            schoolName:
+              mode === 'register' && schoolName.trim() ? schoolName.trim().slice(0, 80) : undefined,
             username: normalizedUsername,
             password,
             securityQuestion: mode === 'register' ? securityQuestion : undefined,
@@ -388,6 +405,7 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                     username: normalizedUsername,
                     password,
                     displayName: displayName.trim(),
+                    schoolName: schoolName.trim() || undefined,
                     gradeLevel,
                     securityQuestion,
                     securityAnswer: securityAnswer.trim(),
@@ -398,7 +416,14 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
                   });
             setAuthToken(null, null);
             void ensureAnonymousFirebaseSession();
-            onAuthenticated(localUser, null, null, mode === 'register');
+            onAuthenticated(
+              localUser,
+              localUser.schoolName
+                ? { id: 0, code: 'CUSTOM', name: localUser.schoolName, city: '' }
+                : null,
+              null,
+              mode === 'register',
+            );
             return;
           } catch (localErr: unknown) {
             const localMsg =
@@ -955,37 +980,53 @@ export function AuthScreen({ onBack, onAuthenticated }: AuthScreenProps) {
             <form onSubmit={handleClassroomSubmit} className="mt-4 space-y-4">
 
               {mode === 'register' && (
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Nama Panggilan / Tampilan
-                    </label>
-                    <input
-                      type="text"
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="Contoh: Arya"
-                      required
-                      maxLength={40}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
-                    />
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Nama Panggilan / Tampilan
+                      </label>
+                      <input
+                        type="text"
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        placeholder="Contoh: Arya"
+                        required
+                        maxLength={40}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Pilih Kelas SMP
+                      </label>
+                      <select
+                        value={gradeLevel}
+                        onChange={(e) => setGradeLevel(Number(e.target.value) as 7 | 8 | 9)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold focus:border-blue-600 focus:outline-none"
+                      >
+                        {GRADE_OPTIONS.map((opt) => (
+                          <option key={opt.grade} value={opt.grade}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Pilih Kelas SMP
+                      Nama Sekolah <span className="font-normal text-slate-400">(Opsional)</span>
                     </label>
-                    <select
-                      value={gradeLevel}
-                      onChange={(e) => setGradeLevel(Number(e.target.value) as 7 | 8 | 9)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold focus:border-blue-600 focus:outline-none"
-                    >
-                      {GRADE_OPTIONS.map((opt) => (
-                        <option key={opt.grade} value={opt.grade}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    <input
+                      type="text"
+                      value={schoolName}
+                      onChange={(e) => setSchoolName(e.target.value)}
+                      placeholder="Contoh: SMP Negeri 1 (boleh dikosongkan)"
+                      maxLength={80}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                    />
                   </div>
                 </div>
               )}

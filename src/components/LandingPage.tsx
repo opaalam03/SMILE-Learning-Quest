@@ -1,4 +1,5 @@
-import { ArrowRight, BookOpen, Compass, HeartHandshake, ShieldCheck, Users } from 'lucide-react';
+import { ArrowRight, BookOpen, Compass, HeartHandshake, ShieldCheck, Users, Volume2, VolumeX } from 'lucide-react';
+import { useBackgroundMusic } from './BackgroundMusicProvider';
 import { PWAInstallButton } from './PWAInstallUI';
 
 interface LandingPageProps {
@@ -75,6 +76,8 @@ const ISLAND_LEVELS = [
 ];
 
 export function LandingPage({ onStartLogin }: LandingPageProps) {
+  const { muted, toggleMute } = useBackgroundMusic();
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       {/* Top Bar Contract: 3 zones separated by gap-8 */}
@@ -115,14 +118,38 @@ export function LandingPage({ onStartLogin }: LandingPageProps) {
             </a>
           </nav>
 
-          <div className="shrink-0">
+          <div className="flex shrink-0 flex-col items-stretch gap-1">
             <button
               type="button"
               onClick={onStartLogin}
-              className="inline-flex items-center gap-1 sm:gap-1.5 rounded-lg bg-blue-700 px-2.5 sm:px-3 py-1.5 font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-lg bg-blue-700 px-2.5 sm:px-3 py-1.5 font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span className="text-[10px] sm:text-[11px] leading-tight">Masuk Bermain</span>
               <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-pressed={!muted}
+              aria-label={muted ? 'Aktifkan suara musik latar' : 'Bisukan suara musik latar'}
+              title={muted ? 'Klik untuk menyalakan musik latar' : 'Klik untuk membisukan musik latar'}
+              className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-[10px] sm:text-[11px] font-semibold leading-tight transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                muted
+                  ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+              }`}
+            >
+              {muted ? (
+                <>
+                  <VolumeX className="h-3 w-3 shrink-0" />
+                  <span>Musik Mute</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="h-3 w-3 shrink-0" />
+                  <span>Ada Suara</span>
+                </>
+              )}
             </button>
           </div>
         </div>

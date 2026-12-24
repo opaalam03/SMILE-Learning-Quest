@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Express } from 'express';
-import { and, desc, eq, gte, isNotNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, like, or, sql } from 'drizzle-orm';
 import { FAITH_PLACES, SEVEN_HABITS } from '../data/habitsAndFaith.ts';
 import { db, hasSqlConfig, isDatabaseConnectionError } from '../db/index.ts';
 import {
@@ -351,6 +351,8 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const username = String(req.body?.username || '').trim().toLowerCase();
       const password = String(req.body?.password || '');
       const displayName = String(req.body?.displayName || '').trim().slice(0, 40);
+      const schoolName =
+        typeof req.body?.schoolName === 'string' ? req.body.schoolName.trim().slice(0, 80) : '';
       const classIdRaw = Number(req.body?.classId);
       const gradeLevelRaw = Number(req.body?.gradeLevel);
       const religionRaw = String(req.body?.religion || 'Islam');
@@ -544,8 +546,29 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
           },
         });
 
+      if (schoolName) {
+        await db
+          .insert(gameConfig)
+          .values({
+            key: `user_school:${safe.id}`,
+            value: { name: schoolName, updatedAt: new Date().toISOString() },
+            updatedAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: gameConfig.key,
+            set: {
+              value: { name: schoolName, updatedAt: new Date().toISOString() },
+              updatedAt: new Date(),
+            },
+          });
+      }
+
       const token = signSessionToken({ id: safe.id, uid: safe.uid, role: safe.role });
-      res.status(201).json({ token, user: safe, isNewUser: true });
+      res.status(201).json({
+        token,
+        user: { ...safe, schoolName: schoolName || null },
+        isNewUser: true,
+      });
     } catch (err) {
       console.error('Classroom login error:', err);
       if ((err as { code?: string })?.code === '23505') {
@@ -570,6 +593,8 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const gradeLevelRaw = Number(req.body?.gradeLevel);
       const customDisplayName =
         typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 40) : '';
+      const customSchoolName =
+        typeof req.body?.schoolName === 'string' ? req.body.schoolName.trim().slice(0, 80) : '';
       const displayName = customDisplayName.length >= 2 ? customDisplayName : authUser.displayName;
       const religionRaw = String(req.body?.religion || authUser.religion || 'Islam');
 
@@ -643,7 +668,31 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         .where(eq(users.id, authUser.id))
         .returning();
 
-      res.json({ user: { ...sanitizeUser(updated[0]), hearts: syncedGoogleH.precise }, isNewUser });
+      if (customSchoolName) {
+        await db
+          .insert(gameConfig)
+          .values({
+            key: `user_school:${authUser.id}`,
+            value: { name: customSchoolName, updatedAt: new Date().toISOString() },
+            updatedAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: gameConfig.key,
+            set: {
+              value: { name: customSchoolName, updatedAt: new Date().toISOString() },
+              updatedAt: new Date(),
+            },
+          });
+      }
+
+      res.json({
+        user: {
+          ...sanitizeUser(updated[0]),
+          hearts: syncedGoogleH.precise,
+          ...(customSchoolName ? { schoolName: customSchoolName } : {}),
+        },
+        isNewUser,
+      });
     } catch (err) {
       console.error('Google sync error:', err);
       if (isDatabaseConnectionError(err)) {
@@ -968,10 +1017,31 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
       const school = u.schoolId
         ? (await db.select().from(schools).where(eq(schools.id, u.schoolId)).limit(1))[0] ?? null
         : null;
+      const customSchoolRow = await db
+        .select()
+        .from(gameConfig)
+        .where(eq(gameConfig.key, `user_school:${u.id}`))
+        .limit(1);
+      const customSchoolVal = customSchoolRow[0]?.value as { name?: string } | undefined;
+      const customSchoolName =
+        typeof customSchoolVal?.name === 'string' && customSchoolVal.name.trim()
+          ? customSchoolVal.name.trim()
+          : null;
       const classRoom = u.classId
         ? (await db.select().from(classes).where(eq(classes.id, u.classId)).limit(1))[0] ?? null
         : null;
-      res.json({ user: u, school, classRoom });
+      res.json({
+        user: { ...u, schoolName: customSchoolName },
+        school: customSchoolName
+          ? {
+              id: school?.id ?? 0,
+              code: school?.code ?? 'CUSTOM',
+              name: customSchoolName,
+              city: school?.city ?? '',
+            }
+          : school,
+        classRoom,
+      });
     } catch (err) {
       console.error('GET /api/me failed:', err);
       if (isDatabaseConnectionError(err)) {
@@ -2879,10 +2949,27 @@ export function registerRoutes(app: Express, mpServer: SmileQuestMultiplayerServ
         const resetReqs = await getResetRequests();
         const attemptsCount = await db.select({ total: sql<number>`count(*)::int` }).from(quizAttempts);
 
+        const customSchoolRows = await db
+          .select({ key: gameConfig.key, value: gameConfig.value })
+          .from(gameConfig)
+          .where(like(gameConfig.key, 'user_school:%'));
+        const schoolNameByUserId = new Map<number, string>();
+        for (const row of customSchoolRows) {
+          const uidNum = Number(row.key.replace('user_school:', ''));
+          const val = row.value as { name?: string } | undefined;
+          if (Number.isInteger(uidNum) && uidNum > 0 && typeof val?.name === 'string' && val.name.trim()) {
+            schoolNameByUserId.set(uidNum, val.name.trim());
+          }
+        }
+        const usersWithSchool = allUsers.map((u) => ({
+          ...u,
+          schoolName: schoolNameByUserId.get(u.id) ?? null,
+        }));
+
         res.json({
           schools: allSchools,
           classes: allClasses,
-          users: allUsers,
+          users: usersWithSchool,
           islands: allIslands,
           quests: allQuests,
           rewards: allRewards,

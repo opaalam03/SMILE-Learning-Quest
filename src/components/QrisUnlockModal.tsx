@@ -1034,10 +1034,23 @@ export function QrisUnlockModal({
 
                   <div className="w-full rounded-xl border border-amber-300 bg-amber-50 p-3 text-left text-[11px] leading-relaxed text-amber-950 flex items-start gap-2">
                     <Camera className="h-4 w-4 shrink-0 text-amber-700 mt-0.5" />
-                    <span>
-                      <strong>Informasi Penting:</strong> Harap untuk mengirimkan tampilan tangkap
-                      layar atau bukti telah melakukan top up.
-                    </span>
+                    <div className="space-y-1.5">
+                      <div>
+                        <strong>Informasi Penting:</strong> Harap untuk mengirimkan tampilan tangkap
+                        layar atau bukti telah melakukan top up.
+                      </div>
+                      <div className="border-t border-amber-200/80 pt-1.5">
+                        Jika Ada Kendala Silahkan Hubungi Admin Melalui WhatsApp{' '}
+                        <a
+                          href="https://wa.me/6285117662883"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-extrabold text-emerald-800 underline decoration-emerald-600/60 hover:text-emerald-950 whitespace-nowrap"
+                        >
+                          +6285117662883
+                        </a>
+                      </div>
+                    </div>
                   </div>
                 </div>
 

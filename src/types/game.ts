@@ -18,6 +18,7 @@ export interface UserProfile {
   displayName: string;
   role: 'student' | 'teacher' | 'admin';
   schoolId: number | null;
+  schoolName?: string | null;
   classId: number | null;
   gradeLevel: number;
   religion: string;

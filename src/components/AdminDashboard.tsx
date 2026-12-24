@@ -29,6 +29,7 @@ interface AdminUserRow {
   username: string | null;
   role: string;
   schoolId: number | null;
+  schoolName?: string | null;
   gradeLevel: number;
   xp: number;
   coins: number;
@@ -611,7 +612,14 @@ export function AdminDashboard({ user, onBackToGame }: AdminDashboardProps) {
                   <tbody className="divide-y divide-slate-100">
                     {usersList.map((u) => (
                       <tr key={u.id}>
-                        <td className="px-4 py-3 font-bold text-slate-900">{u.displayName}</td>
+                        <td className="px-4 py-3 font-bold text-slate-900">
+                          <div>{u.displayName}</div>
+                          {u.schoolName && (
+                            <div className="text-[11px] font-medium text-slate-500">
+                              {u.schoolName}
+                            </div>
+                          )}
+                        </td>
                         <td className="px-4 py-3 text-slate-600 font-mono-tabular">
                           {u.username || '-'}
                         </td>

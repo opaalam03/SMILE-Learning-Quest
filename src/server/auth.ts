@@ -33,6 +33,7 @@ export const DEFAULT_AVATAR: AvatarConfig = {
 
 export type SafeUser = Omit<typeof users.$inferSelect, 'passwordHash'> & {
   premiumUnlocked: boolean;
+  schoolName?: string | null;
 };
 
 export interface AuthRequest extends Request {

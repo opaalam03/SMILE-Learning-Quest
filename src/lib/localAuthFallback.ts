@@ -62,6 +62,7 @@ export async function registerLocalAccount(input: {
   username: string;
   password: string;
   displayName: string;
+  schoolName?: string;
   gradeLevel: 7 | 8 | 9;
   securityQuestion: string;
   securityAnswer: string;
@@ -73,6 +74,7 @@ export async function registerLocalAccount(input: {
   }
 
   const cleanName = (input.displayName.trim() || uname).slice(0, 40);
+  const cleanSchoolName = input.schoolName?.trim().slice(0, 80) || null;
   const profile: UserProfile = {
     id: 0,
     uid: `local:${uname}`,
@@ -81,6 +83,7 @@ export async function registerLocalAccount(input: {
     displayName: cleanName,
     role: 'student',
     schoolId: null,
+    schoolName: cleanSchoolName,
     classId: null,
     gradeLevel: input.gradeLevel,
     religion: 'Islam',
