@@ -155,21 +155,28 @@ export function buildBuyerCodeMessage(params: {
 }
 
 export function buildAdminProofMessage(params: {
+  reportId?: string;
   senderName: string;
   senderEmail: string;
+  studentName?: string;
   waNumber: string;
+  baseNominal?: number;
   uniqueNominal: number;
   note?: string;
 }): string {
+  const baseNom = Math.max(1000, Math.round(params.baseNominal || 30000));
+  const cleanReportId = params.reportId?.trim() || '(otomatis terisi setelah kirim laporan)';
+  const cleanStudentName = params.studentName?.trim() || params.senderName || 'Pemain';
   return [
-    'Halo Admin SMILE LEARNING QUEST,',
-    `Saya telah melakukan transfer QRIS/DANA sebesar *${formatRupiah(params.uniqueNominal)}* (nominal pokok + 3 digit akhir WA) untuk membuka akses permanen Level 4–10.`,
-    `Nama: ${params.senderName}`,
-    `Akun: ${params.senderEmail || '-'}`,
-    `No. WA: ${params.waNumber}`,
+    'KONFIRMASI TELAH TRANSFER TOP-UP SMILE',
+    `ID Laporan SMILE: ${cleanReportId}`,
+    `Nama Pengirim DANA: ${params.senderName || 'Nama Pengirim'}`,
+    `Email Akun Google: ${params.senderEmail || 'email@gmail.com'}`,
+    `Nama Murid: ${cleanStudentName}`,
+    `Nomor WhatsApp Pengirim: ${params.waNumber || '08xxxxxxxxxx'}`,
+    `Nominal Transfer Unik: ${formatRupiah(params.uniqueNominal)}`,
     ...(params.note ? [`Keterangan: ${params.note}`] : []),
-    '',
-    'Berikut saya lampirkan screenshot bukti transfernya. Mohon kirimkan kode aktivasi permanen SML-XXX-XXX-XXX. Terima kasih!',
+    `Saya sudah transfer DANA (nominal ${formatRupiah(baseNom)} + 3 angka terakhir nomor WA) dan laporan sudah tercatat di sistem SMILE. Saya lampirkan juga Screenshot (SS) bukti transfer pada chat ini. Mohon persetujuan & Kode Sandi Permanen SMILE. Terima kasih.`,
   ].join('\n');
 }
 

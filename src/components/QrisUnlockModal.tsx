@@ -14,8 +14,10 @@ import {
 } from 'firebase/firestore';
 import {
   Camera,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Eye,
   KeyRound,
   Lock,
@@ -204,6 +206,8 @@ export function QrisUnlockModal({
   );
   const [activatedCode, setActivatedCode] = useState('');
   const [reportSubmitted, setReportSubmitted] = useState(false);
+  const [lastSubmittedReportId, setLastSubmittedReportId] = useState('');
+  const [copiedProofMsg, setCopiedProofMsg] = useState(false);
   const [fsUidReports, setFsUidReports] = useState<
     Array<{
       id: string;
@@ -612,19 +616,49 @@ export function QrisUnlockModal({
   );
   const exampleNominal = (settings.nominalAmount || 30000) + 789;
 
-  const adminWaUrl = useMemo(() => {
-    if (!waNumber.trim()) return '';
-    return buildWhatsAppLink(
-      settings.masterWaNumber,
+  const activeReportId = lastSubmittedReportId || myReports[0]?.id || '';
+  const activeSenderEmail = fbUser?.email || user.email || '';
+
+  const adminProofMessageText = useMemo(
+    () =>
       buildAdminProofMessage({
-        senderName: senderName.trim() || user.displayName,
-        senderEmail: user.email,
-        waNumber: waNumber.trim(),
-        uniqueNominal,
+        reportId: activeReportId || 'dana_xxxxxxxx_xxxxxxxx',
+        senderName: senderName.trim() || user.displayName || 'Nama Anda',
+        senderEmail: activeSenderEmail || 'email@gmail.com',
+        studentName: user.displayName || senderName.trim() || 'Nama Murid',
+        waNumber: waNumber.trim() || '08xxxxxxxxxx',
+        baseNominal: settings.nominalAmount || 30000,
+        uniqueNominal: waSuffix.hasEnoughDigits ? uniqueNominal : exampleNominal,
         note: note.trim(),
       }),
-    );
-  }, [note, senderName, settings.masterWaNumber, uniqueNominal, user.displayName, user.email, waNumber]);
+    [
+      activeReportId,
+      activeSenderEmail,
+      exampleNominal,
+      note,
+      senderName,
+      settings.nominalAmount,
+      uniqueNominal,
+      user.displayName,
+      waNumber,
+      waSuffix.hasEnoughDigits,
+    ],
+  );
+
+  const adminWaUrl = useMemo(() => {
+    const targetWa = settings.masterWaNumber || DEFAULT_QRIS_SETTINGS.masterWaNumber;
+    return buildWhatsAppLink(targetWa, adminProofMessageText);
+  }, [adminProofMessageText, settings.masterWaNumber]);
+
+  const handleCopyProofMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(adminProofMessageText);
+      setCopiedProofMsg(true);
+      window.setTimeout(() => setCopiedProofMsg(false), 2200);
+    } catch {
+      setErrorMsg('Gagal menyalin pesan otomatis. Silakan blok lalu salin teks secara manual.');
+    }
+  };
 
   const handleConnectGoogleInModal = async () => {
     setErrorMsg(null);
@@ -678,6 +712,7 @@ export function QrisUnlockModal({
         nowMs - r.createdAtMs < 300_000,
     );
     if (recentSamePending) {
+      setLastSubmittedReportId(recentSamePending.id);
       if (!silentIfSubmitted) {
         setStatusMsg(
           `Permintaan verifikasi untuk nominal ${formatRupiah(uniqNom)} sudah ada di antrean Admin Opa. Silakan tunggu Admin mengecek mutasi DANA dan klik Verifikasi — kode akan masuk otomatis.`,
@@ -765,6 +800,7 @@ export function QrisUnlockModal({
       } catch {
         // ignore storage errors
       }
+      setLastSubmittedReportId(clientReportId);
       setReportSubmitted(true);
       setStatusMsg(
         `${backendMessage || 'Permintaan verifikasi SUDAH MASUK ke Admin Opa secara Real-Time!'} Setelah Admin Opa mengklik Verifikasi, kode akses otomatis masuk ke akun Anda untuk langsung dihubungkan.`,
@@ -1174,22 +1210,62 @@ export function QrisUnlockModal({
                       )}
                     </button>
 
-                    {adminWaUrl && (
-                      <a
-                        href={adminWaUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => void submitTransferReport(true)}
-                        className={`w-full inline-flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-extrabold transition-colors ${
-                          reportSubmitted
-                            ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                            : 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                        }`}
-                      >
-                        <MessageCircle className="h-4 w-4" />
-                        <span>Kirim Screenshot Bukti TF ke WhatsApp Admin</span>
-                      </a>
-                    )}
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-emerald-950">
+                          Format Pesan / Laporan ke WA Admin
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleCopyProofMessage}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer shrink-0"
+                        >
+                          {copiedProofMsg ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-600" />
+                              <span>Tersalin!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              <span>Salin Pesan</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      <div className="rounded-lg border border-emerald-200/80 bg-white p-2.5 text-[10px] leading-relaxed text-slate-700 whitespace-pre-wrap font-mono-tabular break-words select-all">
+                        {adminProofMessageText}
+                      </div>
+
+                      <div className="text-[10px] text-emerald-900 leading-snug">
+                        Format otomatis menyesuaikan data akun &amp; laporan Anda (contoh di atas
+                        dapat langsung dikirim lalu lampirkan screenshot bukti transfer).
+                      </div>
+
+                      {adminWaUrl && (
+                        <a
+                          href={adminWaUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            if (waNumber.trim().replace(/\D/g, '').length >= 6) {
+                              void submitTransferReport(true);
+                            }
+                          }}
+                          className={`w-full inline-flex items-center justify-center gap-2 rounded-xl py-2.5 px-3 text-xs font-extrabold transition-colors text-center ${
+                            reportSubmitted
+                              ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                          }`}
+                        >
+                          <MessageCircle className="h-4 w-4 shrink-0" />
+                          <span>
+                            Kirim Laporan &amp; Bukti SS ke WA Admin ({settings.masterWaNumber || '+6285117662883'})
+                          </span>
+                        </a>
+                      )}
+                    </div>
 
                     {myReports.length > 0 && (
                       <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">

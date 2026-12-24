@@ -1,4 +1,4 @@
-import { count, eq } from 'drizzle-orm';
+import { count, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   classes,
@@ -45,7 +45,237 @@ export async function ensureSeedData(): Promise<void> {
   return seedPromise;
 }
 
+const REQUIRED_TABLES = [
+  'schools',
+  'classes',
+  'users',
+  'islands',
+  'quests',
+  'questions',
+  'quest_progress',
+  'quiz_attempts',
+  'habit_completions',
+  'worship_logs',
+  'rewards_catalog',
+  'game_config',
+] as const;
+
+async function ensureSchemaTables(): Promise<void> {
+  // Check existing tables first so restricted runtime DB users (e.g. Cloud SQL app user)
+  // never execute CREATE TABLE DDL when the schema is already provisioned.
+  try {
+    const existingRes = await db.execute(sql`
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_schema = 'public'
+        AND table_name IN (
+          'schools', 'classes', 'users', 'islands', 'quests', 'questions',
+          'quest_progress', 'quiz_attempts', 'habit_completions',
+          'worship_logs', 'rewards_catalog', 'game_config'
+        )
+    `);
+    const rows = Array.isArray((existingRes as { rows?: unknown[] })?.rows)
+      ? (existingRes as { rows: Array<{ table_name?: string }> }).rows
+      : [];
+    const existingSet = new Set(rows.map((r) => r.table_name).filter(Boolean));
+    if (REQUIRED_TABLES.every((t) => existingSet.has(t))) {
+      return;
+    }
+  } catch {
+    // Fall through to CREATE TABLE IF NOT EXISTS below if metadata query fails.
+  }
+
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS schools (
+        id serial PRIMARY KEY,
+        code text NOT NULL UNIQUE,
+        name text NOT NULL,
+        city text NOT NULL,
+        is_active boolean NOT NULL DEFAULT true,
+        created_at timestamp DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS classes (
+        id serial PRIMARY KEY,
+        school_id integer NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+        name text NOT NULL,
+        grade_level integer NOT NULL DEFAULT 7,
+        teacher_name text NOT NULL DEFAULT '',
+        created_at timestamp DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS users (
+        id serial PRIMARY KEY,
+        uid text NOT NULL UNIQUE,
+        email text NOT NULL,
+        username text UNIQUE,
+        password_hash text,
+        display_name text NOT NULL,
+        role text NOT NULL DEFAULT 'student',
+        school_id integer REFERENCES schools(id),
+        class_id integer REFERENCES classes(id),
+        grade_level integer NOT NULL DEFAULT 7,
+        religion text NOT NULL DEFAULT 'Islam',
+        current_island text NOT NULL DEFAULT 'smile-central',
+        avatar_config jsonb,
+        xp integer NOT NULL DEFAULT 0,
+        coins integer NOT NULL DEFAULT 50,
+        level integer NOT NULL DEFAULT 1,
+        hearts integer NOT NULL DEFAULT 5,
+        max_hearts integer NOT NULL DEFAULT 5,
+        collected_keys jsonb NOT NULL DEFAULT '[]'::jsonb,
+        badges jsonb NOT NULL DEFAULT '[]'::jsonb,
+        unlocked_accessories jsonb NOT NULL DEFAULT '["none","backpack","glasses"]'::jsonb,
+        last_active_at timestamp DEFAULT now(),
+        created_at timestamp DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS islands (
+        id serial PRIMARY KEY,
+        slug text NOT NULL UNIQUE,
+        name text NOT NULL,
+        description text NOT NULL,
+        category text NOT NULL,
+        is_unlocked_default boolean NOT NULL DEFAULT false,
+        min_level integer NOT NULL DEFAULT 1,
+        order_index integer NOT NULL DEFAULT 0
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS quests (
+        id serial PRIMARY KEY,
+        island_slug text NOT NULL,
+        code text NOT NULL UNIQUE,
+        title text NOT NULL,
+        description text NOT NULL,
+        quest_type text NOT NULL DEFAULT 'main',
+        npc_name text NOT NULL,
+        grade_level integer NOT NULL DEFAULT 7,
+        xp_reward integer NOT NULL DEFAULT 100,
+        coin_reward integer NOT NULL DEFAULT 30,
+        badge_reward text,
+        is_active boolean NOT NULL DEFAULT true,
+        created_at timestamp DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS questions (
+        id serial PRIMARY KEY,
+        quest_id integer REFERENCES quests(id) ON DELETE SET NULL,
+        island_slug text NOT NULL,
+        grade_level integer NOT NULL DEFAULT 7,
+        competency text NOT NULL,
+        indicator text NOT NULL,
+        difficulty text NOT NULL DEFAULT 'HOTS',
+        question_format text NOT NULL DEFAULT 'text',
+        prompt_text text NOT NULL,
+        stimulus_data jsonb,
+        options jsonb NOT NULL,
+        correct_index integer NOT NULL,
+        explanation text NOT NULL,
+        created_by_user_id integer REFERENCES users(id),
+        is_active boolean NOT NULL DEFAULT true,
+        created_at timestamp DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS quest_progress (
+        id serial PRIMARY KEY,
+        user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        quest_id integer NOT NULL REFERENCES quests(id) ON DELETE CASCADE,
+        status text NOT NULL DEFAULT 'in_progress',
+        score integer NOT NULL DEFAULT 0,
+        total_questions integer NOT NULL DEFAULT 0,
+        xp_earned integer NOT NULL DEFAULT 0,
+        coins_earned integer NOT NULL DEFAULT 0,
+        completed_at timestamp,
+        updated_at timestamp DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS quest_progress_user_quest_idx
+      ON quest_progress (user_id, quest_id)
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS quiz_attempts (
+        id serial PRIMARY KEY,
+        user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        question_id integer NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+        quest_id integer REFERENCES quests(id) ON DELETE SET NULL,
+        selected_index integer NOT NULL,
+        is_correct boolean NOT NULL,
+        xp_awarded integer NOT NULL DEFAULT 0,
+        coins_awarded integer NOT NULL DEFAULT 0,
+        answered_at timestamp DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS habit_completions (
+        id serial PRIMARY KEY,
+        user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        level_number integer NOT NULL DEFAULT 1,
+        habit_code text NOT NULL,
+        prepared_items jsonb NOT NULL DEFAULT '[]'::jsonb,
+        reflection_note text NOT NULL DEFAULT '',
+        xp_awarded integer NOT NULL DEFAULT 30,
+        coins_awarded integer NOT NULL DEFAULT 10,
+        completed_at timestamp DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS habit_user_level_code_idx
+      ON habit_completions (user_id, level_number, habit_code)
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS worship_logs (
+        id serial PRIMARY KEY,
+        user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        religion text NOT NULL,
+        level_number integer NOT NULL DEFAULT 1,
+        prepared_items jsonb NOT NULL DEFAULT '[]'::jsonb,
+        xp_awarded integer NOT NULL DEFAULT 40,
+        coins_awarded integer NOT NULL DEFAULT 15,
+        completed_at timestamp DEFAULT now()
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS rewards_catalog (
+        id serial PRIMARY KEY,
+        code text NOT NULL UNIQUE,
+        name text NOT NULL,
+        category text NOT NULL,
+        description text NOT NULL,
+        cost_coins integer NOT NULL DEFAULT 0,
+        required_xp integer NOT NULL DEFAULT 0
+      )
+    `);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS game_config (
+        id serial PRIMARY KEY,
+        key text NOT NULL UNIQUE,
+        value jsonb NOT NULL,
+        updated_at timestamp DEFAULT now()
+      )
+    `);
+  } catch (err) {
+    const causeCode = (err as { code?: string; cause?: { code?: string } })?.code ||
+      (err as { cause?: { code?: string } })?.cause?.code;
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    if (causeCode === '42501' || msg.includes('permission denied')) {
+      console.warn('Skipping schema DDL bootstrap (insufficient privileges for CREATE TABLE).');
+      return;
+    }
+    throw err;
+  }
+}
+
 async function runSeed(): Promise<void> {
+  await ensureSchemaTables();
+
   // 1. Ensure default school & classes
   const existingSchools = await db.select({ total: count() }).from(schools);
   if ((existingSchools[0]?.total ?? 0) === 0) {
