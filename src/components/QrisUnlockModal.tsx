@@ -14,10 +14,8 @@ import {
 } from 'firebase/firestore';
 import {
   Camera,
-  Check,
   CheckCircle2,
   Clock,
-  Copy,
   Eye,
   KeyRound,
   Lock,
@@ -207,7 +205,9 @@ export function QrisUnlockModal({
   const [activatedCode, setActivatedCode] = useState('');
   const [reportSubmitted, setReportSubmitted] = useState(false);
   const [lastSubmittedReportId, setLastSubmittedReportId] = useState('');
-  const [copiedProofMsg, setCopiedProofMsg] = useState(false);
+  const [draftReportId, setDraftReportId] = useState(
+    () => `dana_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`,
+  );
   const [fsUidReports, setFsUidReports] = useState<
     Array<{
       id: string;
@@ -616,49 +616,47 @@ export function QrisUnlockModal({
   );
   const exampleNominal = (settings.nominalAmount || 30000) + 789;
 
-  const activeReportId = lastSubmittedReportId || myReports[0]?.id || '';
-  const activeSenderEmail = fbUser?.email || user.email || '';
+  const matchingRecentPending = useMemo(() => {
+    if (!waSuffix.hasEnoughDigits) return null;
+    return (
+      myReports.find(
+        (r) =>
+          r.status === 'pending' &&
+          r.uniqueNominal === uniqueNominal &&
+          Date.now() - r.createdAtMs < 300_000,
+      ) ?? null
+    );
+  }, [myReports, uniqueNominal, waSuffix.hasEnoughDigits]);
 
-  const adminProofMessageText = useMemo(
-    () =>
-      buildAdminProofMessage({
-        reportId: activeReportId || 'dana_xxxxxxxx_xxxxxxxx',
-        senderName: senderName.trim() || user.displayName || 'Nama Anda',
-        senderEmail: activeSenderEmail || 'email@gmail.com',
-        studentName: user.displayName || senderName.trim() || 'Nama Murid',
-        waNumber: waNumber.trim() || '08xxxxxxxxxx',
-        baseNominal: settings.nominalAmount || 30000,
-        uniqueNominal: waSuffix.hasEnoughDigits ? uniqueNominal : exampleNominal,
-        note: note.trim(),
-      }),
-    [
-      activeReportId,
-      activeSenderEmail,
-      exampleNominal,
-      note,
-      senderName,
-      settings.nominalAmount,
-      uniqueNominal,
-      user.displayName,
-      waNumber,
-      waSuffix.hasEnoughDigits,
-    ],
-  );
+  const effectiveReportId = matchingRecentPending?.id || lastSubmittedReportId || draftReportId;
+  const activeSenderEmail = fbUser?.email || user.email || '';
 
   const adminWaUrl = useMemo(() => {
     const targetWa = settings.masterWaNumber || DEFAULT_QRIS_SETTINGS.masterWaNumber;
-    return buildWhatsAppLink(targetWa, adminProofMessageText);
-  }, [adminProofMessageText, settings.masterWaNumber]);
-
-  const handleCopyProofMessage = async () => {
-    try {
-      await navigator.clipboard.writeText(adminProofMessageText);
-      setCopiedProofMsg(true);
-      window.setTimeout(() => setCopiedProofMsg(false), 2200);
-    } catch {
-      setErrorMsg('Gagal menyalin pesan otomatis. Silakan blok lalu salin teks secara manual.');
-    }
-  };
+    const message = buildAdminProofMessage({
+      reportId: effectiveReportId,
+      senderName: senderName.trim() || user.displayName || 'Pemain',
+      senderEmail: activeSenderEmail || '-',
+      studentName: user.displayName || senderName.trim() || 'Pemain',
+      waNumber: waNumber.trim(),
+      baseNominal: settings.nominalAmount || 30000,
+      uniqueNominal: waSuffix.hasEnoughDigits ? uniqueNominal : exampleNominal,
+      note: note.trim(),
+    });
+    return buildWhatsAppLink(targetWa, message);
+  }, [
+    activeSenderEmail,
+    effectiveReportId,
+    exampleNominal,
+    note,
+    senderName,
+    settings.masterWaNumber,
+    settings.nominalAmount,
+    uniqueNominal,
+    user.displayName,
+    waNumber,
+    waSuffix.hasEnoughDigits,
+  ]);
 
   const handleConnectGoogleInModal = async () => {
     setErrorMsg(null);
@@ -682,7 +680,10 @@ export function QrisUnlockModal({
     }
   };
 
-  const submitTransferReport = async (silentIfSubmitted = false): Promise<boolean> => {
+  const submitTransferReport = async (
+    silentIfSubmitted = false,
+    preferredReportId?: string,
+  ): Promise<boolean> => {
     if (silentIfSubmitted && reportSubmitted) return true;
     const activeFbUser = auth.currentUser;
     const fbUid = activeFbUser?.uid || '';
@@ -737,7 +738,8 @@ export function QrisUnlockModal({
       // ignore storage errors
     }
 
-    const clientReportId = `dana_${Math.random().toString(36).slice(2, 10)}_${nowMs}`;
+    const clientReportId =
+      preferredReportId || draftReportId || `dana_${Math.random().toString(36).slice(2, 10)}_${nowMs}`;
 
     let savedToFirestore = false;
     let fsErrorMessage = '';
@@ -801,6 +803,7 @@ export function QrisUnlockModal({
         // ignore storage errors
       }
       setLastSubmittedReportId(clientReportId);
+      setDraftReportId(`dana_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`);
       setReportSubmitted(true);
       setStatusMsg(
         `${backendMessage || 'Permintaan verifikasi SUDAH MASUK ke Admin Opa secara Real-Time!'} Setelah Admin Opa mengklik Verifikasi, kode akses otomatis masuk ke akun Anda untuk langsung dihubungkan.`,
@@ -822,18 +825,55 @@ export function QrisUnlockModal({
     return false;
   };
 
-  const handleSubmitTransferReport = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runUnifiedVerification = async (reportIdToUse: string) => {
     setErrorMsg(null);
     setStatusMsg(null);
     setBusy(true);
     try {
-      await submitTransferReport(false);
+      await submitTransferReport(false, reportIdToUse);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim laporan transfer.');
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSubmitTransferReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanWaDigits = waNumber.trim().replace(/\D/g, '');
+    if (!senderName.trim() || cleanWaDigits.length < 6) {
+      setErrorMsg(
+        'Lengkapi Nama Pengirim Transfer dan Nomor WhatsApp aktif (minimal 6 digit) terlebih dahulu.',
+      );
+      return;
+    }
+    const reportIdToUse = effectiveReportId;
+    if (adminWaUrl) {
+      const a = document.createElement('a');
+      a.href = adminWaUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.click();
+    }
+    await runUnifiedVerification(reportIdToUse);
+  };
+
+  const handleUnifiedWaClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (busy) {
+      e.preventDefault();
+      return;
+    }
+    const cleanWaDigits = waNumber.trim().replace(/\D/g, '');
+    if (!senderName.trim() || cleanWaDigits.length < 6) {
+      e.preventDefault();
+      setErrorMsg(
+        'Lengkapi Nama Pengirim Transfer dan Nomor WhatsApp aktif (minimal 6 digit) terlebih dahulu.',
+      );
+      return;
+    }
+    // Let the anchor synchronously open WhatsApp with the exact pre-filled report ID,
+    // while simultaneously recording the verification report in Admin's system.
+    void runUnifiedVerification(effectiveReportId);
   };
 
   const redeemCodeValue = async (rawInput: string) => {
@@ -1190,82 +1230,30 @@ export function QrisUnlockModal({
                       </div>
                     </div>
 
-                    <button
-                      type="submit"
-                      disabled={busy || !waNumber.trim()}
-                      className="w-full flex flex-col items-center justify-center gap-0.5 rounded-xl bg-blue-700 px-3 py-2.5 text-center text-white hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+                    <a
+                      href={adminWaUrl || '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={handleUnifiedWaClick}
+                      aria-disabled={busy}
+                      className={`w-full flex flex-col items-center justify-center gap-0.5 rounded-xl bg-emerald-600 px-3 py-3 text-center text-white transition-colors hover:bg-emerald-700 cursor-pointer ${
+                        busy ? 'opacity-60 pointer-events-none' : ''
+                      }`}
                     >
                       <span className="inline-flex items-center justify-center gap-2 text-xs font-extrabold">
-                        <ShieldCheck className="h-4 w-4 shrink-0" />
+                        <MessageCircle className="h-4 w-4 shrink-0" />
                         <span>
                           {busy
-                            ? 'Mengirim Permintaan Verifikasi...'
-                            : 'Minta Verifikasi Pembayaran ke Admin'}
+                            ? 'Mengirim Verifikasi ke Admin...'
+                            : 'Verifikasi Pembayaran ke WA Admin'}
                         </span>
                       </span>
                       {!busy && (
-                        <span className="text-[10px] font-semibold text-amber-200 leading-tight">
-                          (Jangan Lupa Mengirimkan bukti screenshot top up Anda)
+                        <span className="text-[10px] font-semibold text-emerald-100 leading-tight">
+                          (Jangan Lupa Kirim Bukti Screenshot)
                         </span>
                       )}
-                    </button>
-
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-extrabold text-emerald-950">
-                          Format Pesan / Laporan ke WA Admin
-                        </span>
-                        <button
-                          type="button"
-                          onClick={handleCopyProofMessage}
-                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer shrink-0"
-                        >
-                          {copiedProofMsg ? (
-                            <>
-                              <Check className="h-3 w-3 text-emerald-600" />
-                              <span>Tersalin!</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              <span>Salin Pesan</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-
-                      <div className="rounded-lg border border-emerald-200/80 bg-white p-2.5 text-[10px] leading-relaxed text-slate-700 whitespace-pre-wrap font-mono-tabular break-words select-all">
-                        {adminProofMessageText}
-                      </div>
-
-                      <div className="text-[10px] text-emerald-900 leading-snug">
-                        Format otomatis menyesuaikan data akun &amp; laporan Anda (contoh di atas
-                        dapat langsung dikirim lalu lampirkan screenshot bukti transfer).
-                      </div>
-
-                      {adminWaUrl && (
-                        <a
-                          href={adminWaUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            if (waNumber.trim().replace(/\D/g, '').length >= 6) {
-                              void submitTransferReport(true);
-                            }
-                          }}
-                          className={`w-full inline-flex items-center justify-center gap-2 rounded-xl py-2.5 px-3 text-xs font-extrabold transition-colors text-center ${
-                            reportSubmitted
-                              ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                          }`}
-                        >
-                          <MessageCircle className="h-4 w-4 shrink-0" />
-                          <span>
-                            Kirim Laporan &amp; Bukti SS ke WA Admin ({settings.masterWaNumber || '+6285117662883'})
-                          </span>
-                        </a>
-                      )}
-                    </div>
+                    </a>
 
                     {myReports.length > 0 && (
                       <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
